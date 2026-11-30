@@ -60,6 +60,13 @@ drawings and alerts are stored in the browser, so they're kept too.
 
 Optional: install the charts as an app (open http://localhost:8787 in a normal Chrome or Edge tab, then browser menu → Install). You get a Start-menu shortcut and dark title bars, and `start-windows.bat` then opens the installed app instead of a separate window.
 
+The shortcut the browser makes only opens the page; it doesn't start the server, so on its own it
+shows "This site can't be reached". On Windows, double-click `make-shortcut.bat` once instead. It
+puts a **Charts** shortcut on your desktop (with the app's icon) that starts the server in a
+minimized "Charts server" window if it isn't running, waits for it, then opens the app. Right-click
+it to pin it to the taskbar or Start, and unpin the browser's own Charts shortcut. Close the
+"Charts server" window to stop the server. (`open-charts.vbs` is what that shortcut runs.)
+
 Each chart also remembers its zoom and scroll for every timeframe, so it reopens showing the same span. The fit button (Alt+R) puts a chart back to the default view.
 
 The server only listens on your own machine (127.0.0.1), so nothing is exposed to your network.
