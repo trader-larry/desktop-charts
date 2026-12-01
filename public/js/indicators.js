@@ -2,7 +2,7 @@
 // handle: { update(bars), destroy(), legend(time) -> [{ v, c }], prepare?() }
 import { LineSeries, HistogramSeries, LineStyle } from '/vendor/lightweight-charts.mjs';
 import { ProfilePrimitive, BandFillPrimitive, volumeProfile, tpoProfile } from './profile.js';
-import { fmtPrice, fmtVol, niceStep } from './util.js';
+import { fmtPrice, fmtVol, niceStep, parts } from './util.js';
 
 // ---------- math ----------
 const src = (b, s) => (s === 'open' ? b.open : s === 'high' ? b.high : s === 'low' ? b.low : s === 'hl2' ? (b.high + b.low) / 2 : s === 'hlc3' ? (b.high + b.low + b.close) / 3 : s === 'ohlc4' ? (b.open + b.high + b.low + b.close) / 4 : b.close);
@@ -14,6 +14,49 @@ export function sessions(bars, keyFn) {
   const out = []; let cur = null;
   bars.forEach((b, i) => { const k = keyFn(b.time); if (!cur || cur.key !== k) { cur = { key: k, from: i, to: i }; out.push(cur); } else cur.to = i; });
   return out;
+}
+
+// ---------- New York clock-time levels ----------
+// "4:00 PM", "4pm", "16:00", "9:30 AM" -> minutes after midnight, or null if unreadable.
+export function clockMinutes(str) {
+  const m = String(str ?? '').trim().match(/^(\d{1,2})(?:[:.](\d{2}))?\s*([ap])\.?\s*m?\.?$|^(\d{1,2})(?:[:.](\d{2}))?$/i);
+  if (!m) return null;
+  let hr = +(m[1] ?? m[4]); const mi = +(m[2] ?? m[5] ?? 0);
+  if (m[3]) { if (hr < 1 || hr > 12) return null; hr = (hr % 12) + (/p/i.test(m[3]) ? 12 : 0); }
+  if (hr > 23 || mi > 59) return null;
+  return hr * 60 + mi;
+}
+const etCache = new Map();
+function etClock(t) {
+  let v = etCache.get(t);
+  if (!v) { const q = parts(t, 'America/New_York'); v = { d: `${q.year}-${q.month}-${q.day}`, m: +q.hour * 60 + +q.minute }; if (etCache.size > 60000) etCache.clear(); etCache.set(t, v); }
+  return v;
+}
+// Finds, in New York time:
+//  openIdx: on today's date (date of the last bar), the bar trading at openMin (or the first one soon after it).
+//  midIdx:  the same for 12:00 AM (its open is the midnight open). -1 when there was no trading then.
+export function timeLevels(bs, tfSec, openMin) {
+  const n = bs.length, tfMin = tfSec / 60, today = etClock(bs[n - 1].time).d;
+  const near = Math.max(tfMin, 60); // a bar starting more than an hour after the time doesn't count (no trading then)
+  let openIdx = -1, midIdx = -1;
+  let i = n - 1;
+  for (; i >= 0; i--) {
+    const c = etClock(bs[i].time); if (c.d !== today) break;
+    if (c.m < near) midIdx = i;
+    if (openMin != null && c.m + tfMin > openMin && c.m < openMin + near) openIdx = i;
+  }
+  return { openIdx, midIdx };
+}
+// The bar whose close is the price at pdcMin (New York), at the latest such time before bar `before`
+// (today's open; bs.length while it hasn't printed yet). If the market closed earlier that day,
+// it is that day's last bar.
+export function closeAtIdx(bs, pdcMin, before) {
+  for (let j = Math.min(before, bs.length - 1) - 1; j >= 0; j--) {
+    const c = etClock(bs[j].time); if (c.m >= pdcMin) continue;
+    const nx = etClock(bs[j + 1].time);
+    if (nx.d !== c.d || nx.m >= pdcMin) return j;
+  }
+  return -1;
 }
 
 // ---------- helpers ----------
@@ -106,19 +149,38 @@ export const INDICATORS = {
   },
 
   levels: {
-    name: 'Key levels (prev. session H/L/C, open)', short: 'Levels', cat: 'Technicals', desc: 'Previous session high, low, close and current session open',
-    params: [{ key: 'color', label: 'Color', type: 'color', def: '#8a8d96' }],
+    name: 'Key levels (prev. session H/L/C, open)', short: 'Levels', cat: 'Technicals',
+    desc: 'Previous session high and low, prior-day close and today\'s open at chosen New York times, plus an optional midnight open',
+    params: [
+      { key: 'pdc', label: 'PDC time (New York)', type: 'select', options: ['4:00 PM', '5:00 PM', '8:00 PM', 'Session close', 'Custom'], def: '4:00 PM' },
+      { key: 'pdcCustom', label: 'Custom PDC time (e.g. 3:59 PM or 15:59)', type: 'text', def: '4:00 PM' },
+      { key: 'open', label: 'Open time (New York)', type: 'select', options: ['9:30 AM', 'Session open', 'Custom'], def: '9:30 AM' },
+      { key: 'openCustom', label: 'Custom open time (e.g. 8:00 AM or 08:00)', type: 'text', def: '9:30 AM' },
+      { key: 'midnight', label: 'Show Midnight Open (12:00 AM New York)', type: 'bool', def: false },
+      { key: 'color', label: 'Color', type: 'color', def: '#8a8d96' },
+    ],
     create(ctx, p) {
       const h = makeHandle(ctx);
       const mk = (title) => h.pline({ title, color: p.color, lineVisible: true, lineStyle: LineStyle.Dashed, lineWidth: 1, axisLabelColor: '#2a2e39', axisLabelTextColor: '#d1d4dc' });
       const L = { pdh: mk('PDH'), pdl: mk('PDL'), pdc: mk('PDC'), op: mk('Open') };
+      if (p.midnight) L.mid = mk('Midnight Open');
+      const pdcMin = p.pdc === 'Session close' ? null : clockMinutes(p.pdc === 'Custom' ? p.pdcCustom : p.pdc) ?? 960;
+      const openMin = p.open === 'Session open' ? null : clockMinutes(p.open === 'Custom' ? p.openCustom : p.open) ?? 570;
+      const show = (l, price) => l.applyOptions(price == null || !isFinite(price) ? { lineVisible: false, axisLabelVisible: false } : { price, lineVisible: true, axisLabelVisible: true });
       return {
         update(bs) {
-          if (ctx.tf.sec >= 86400) { Object.values(L).forEach((l) => l.applyOptions({ lineVisible: false, axisLabelVisible: false })); return; }
-          const ss = sessions(bs, ctx.sessionKey); if (ss.length < 2) return;
-          const prev = ss[ss.length - 2], cur = ss[ss.length - 1];
-          let hi = -Infinity, lo = Infinity; for (let i = prev.from; i <= prev.to; i++) { hi = Math.max(hi, bs[i].high); lo = Math.min(lo, bs[i].low); }
-          L.pdh.applyOptions({ price: hi }); L.pdl.applyOptions({ price: lo }); L.pdc.applyOptions({ price: bs[prev.to].close }); L.op.applyOptions({ price: bs[cur.from].open });
+          if (ctx.tf.sec >= 86400 || !bs.length) { Object.values(L).forEach((l) => show(l, null)); return; }
+          const ss = sessions(bs, ctx.sessionKey);
+          const prev = ss.length >= 2 ? ss[ss.length - 2] : null, cur = ss[ss.length - 1];
+          let hi = null, lo = null;
+          if (prev) { hi = -Infinity; lo = Infinity; for (let i = prev.from; i <= prev.to; i++) { hi = Math.max(hi, bs[i].high); lo = Math.min(lo, bs[i].low); } }
+          show(L.pdh, hi); show(L.pdl, lo);
+          const t = timeLevels(bs, ctx.tf.sec, openMin);
+          const openIdx = openMin == null ? (prev ? cur.from : -1) : t.openIdx;
+          show(L.op, openIdx >= 0 ? bs[openIdx].open : null);
+          const pdcIdx = pdcMin == null ? (prev ? prev.to : -1) : closeAtIdx(bs, pdcMin, openIdx >= 0 ? openIdx : bs.length);
+          show(L.pdc, pdcIdx >= 0 ? bs[pdcIdx].close : null);
+          if (L.mid) show(L.mid, t.midIdx >= 0 ? bs[t.midIdx].open : null);
         },
         legend() { return []; },
         destroy: h.destroy,
