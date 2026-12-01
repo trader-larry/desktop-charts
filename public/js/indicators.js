@@ -59,6 +59,13 @@ export function closeAtIdx(bs, pdcMin, before) {
   return -1;
 }
 
+// Dark or light label text, whichever reads better on this background color.
+function textOn(hex) {
+  const m = /^#?([0-9a-f]{6})/i.exec(hex || ''); if (!m) return '#ffffff';
+  const n = parseInt(m[1], 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255;
+  return 0.299 * r + 0.587 * g + 0.114 * b > 150 ? '#131722' : '#ffffff';
+}
+
 // ---------- helpers ----------
 const lineOpts = (color, width = 1, extra = {}) => ({ color, lineWidth: width, priceLineVisible: false, lastValueVisible: true, crosshairMarkerVisible: false, ...extra });
 function toLine(bars, vals) { const out = []; for (let i = 0; i < bars.length; i++) if (vals[i] != null && isFinite(vals[i])) out.push({ time: bars[i].time, value: vals[i] }); return out; }
@@ -157,13 +164,21 @@ export const INDICATORS = {
       { key: 'open', label: 'Open time (New York)', type: 'select', options: ['9:30 AM', 'Session open', 'Custom'], def: '9:30 AM' },
       { key: 'openCustom', label: 'Custom open time (e.g. 8:00 AM or 08:00)', type: 'text', def: '9:30 AM' },
       { key: 'midnight', label: 'Show Midnight Open (12:00 AM New York)', type: 'bool', def: false },
-      { key: 'color', label: 'Color', type: 'color', def: '#8a8d96' },
+      { key: 'cPdh', label: 'PDH color', type: 'color', def: '#ef5350' },
+      { key: 'cPdl', label: 'PDL color', type: 'color', def: '#26a69a' },
+      { key: 'cPdc', label: 'PDC color', type: 'color', def: '#42a5f5' },
+      { key: 'cOpen', label: 'Open color', type: 'color', def: '#e0e3eb' },
+      { key: 'cMid', label: 'Midnight Open color', type: 'color', def: '#ab47bc' },
+      { key: 'style', label: 'Line style', type: 'select', options: ['Dashed', 'Dotted', 'Solid'], def: 'Dashed' },
+      { key: 'width', label: 'Line thickness', type: 'int', def: 1, min: 1 },
     ],
     create(ctx, p) {
       const h = makeHandle(ctx);
-      const mk = (title) => h.pline({ title, color: p.color, lineVisible: true, lineStyle: LineStyle.Dashed, lineWidth: 1, axisLabelColor: '#2a2e39', axisLabelTextColor: '#d1d4dc' });
-      const L = { pdh: mk('PDH'), pdl: mk('PDL'), pdc: mk('PDC'), op: mk('Open') };
-      if (p.midnight) L.mid = mk('Midnight Open');
+      const lineStyle = p.style === 'Solid' ? LineStyle.Solid : p.style === 'Dotted' ? LineStyle.Dotted : LineStyle.Dashed;
+      // Each level gets its own color, on the line and on its price-axis label.
+      const mk = (title, color) => h.pline({ title, color, lineVisible: true, lineStyle, lineWidth: Math.min(4, p.width || 1), axisLabelColor: color, axisLabelTextColor: textOn(color) });
+      const L = { pdh: mk('PDH', p.cPdh), pdl: mk('PDL', p.cPdl), pdc: mk('PDC', p.cPdc), op: mk('Open', p.cOpen) };
+      if (p.midnight) L.mid = mk('Midnight Open', p.cMid);
       const pdcMin = p.pdc === 'Session close' ? null : clockMinutes(p.pdc === 'Custom' ? p.pdcCustom : p.pdc) ?? 960;
       const openMin = p.open === 'Session open' ? null : clockMinutes(p.open === 'Custom' ? p.openCustom : p.open) ?? 570;
       const show = (l, price) => l.applyOptions(price == null || !isFinite(price) ? { lineVisible: false, axisLabelVisible: false } : { price, lineVisible: true, axisLabelVisible: true });
