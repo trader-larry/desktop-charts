@@ -1,6 +1,11 @@
 @echo off
 cd /d "%~dp0"
-where node >nul 2>nul || (echo Node.js is not installed. Get the LTS version from https://nodejs.org and run this again. & pause & exit /b 1)
+rem The Windows download includes Node.js in the "node" folder; otherwise use the installed one.
+set "NODE=node"
+if exist "%~dp0node\node.exe" set "NODE=%~dp0node\node.exe"
+if not "%NODE%"=="node" goto havenode
+where node >nul 2>nul || (echo Node.js is not installed. Get the LTS version from https://nodejs.org and run this again, or download the Windows version of the app that includes it. & pause & exit /b 1)
+:havenode
 rem Open the charts in their own app window (no tabs or address bar). Chrome and Edge remember the
 rem size and position of that window for next time. Set APPWINDOW=0 to open a normal browser tab instead.
 set APPWINDOW=1
@@ -22,5 +27,5 @@ goto server
 :installed
 start "" /b powershell -NoProfile -WindowStyle Hidden -Command "Start-Sleep -Seconds 2; Start-Process -FilePath $env:LNK"
 :server
-node server.js
+"%NODE%" server.js
 pause

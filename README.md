@@ -1,13 +1,13 @@
 # Desktop Charts
 
-A TradingView-style charting app that runs on your own computer. Dark theme, timeframe bar,
+A TradingView-style charting app that runs on your own computer. Dark or light theme, timeframe bar,
 up to 24 charts per window, drawing toolbar, watchlists with extended-hours change, price alerts,
 saved layouts, indicator search, volume profile / TPO with POC, VAH and VAL,
 and anchored VWAP. Charts are drawn with TradingView's open-source
 [Lightweight Charts](https://github.com/tradingview/lightweight-charts) library (Apache 2.0).
 
-Market data comes from tastytrade (DXLink streaming). The app is **read-only charting**:
-it never touches accounts, positions or orders. Without credentials it runs on generated demo data.
+Market data comes from tastytrade (DXLink streaming) when you add a login, or free delayed data from
+Yahoo Finance without one. The app is **read-only charting**: it never touches accounts, positions or orders.
 
 ![Four 5-minute charts (SPY, QQQ, IWM, AAPL) with volume profiles, ticker watermarks, shaded extended hours and the watchlist with its Ext column (demo data)](docs/screenshot.png)
 
@@ -20,36 +20,56 @@ it never touches accounts, positions or orders. Without credentials it runs on g
 
 ## Download
 
-**[Download the latest version](https://github.com/trader-larry/desktop-charts/releases/latest)**,
-then pick the `desktop-charts-vX.Y.Z.zip` file under **Assets**. You don't need git or a GitHub account.
+**[Download the latest version](https://github.com/trader-larry/desktop-charts/releases/latest)**
+and pick a zip under **Assets**. You don't need git or a GitHub account.
+
+**Windows, easiest: nothing to install**
+1. Download `desktop-charts-windows-vX.Y.Z.zip`. It includes Node.js, so there's nothing else to install.
+2. Right-click the zip and choose **Extract All**.
+3. Open the `desktop-charts` folder and double-click `start-windows.bat`.
+   If Windows says "Windows protected your PC", click **More info → Run anyway** (first time only).
+   `START-HERE.txt` in the folder has the same steps.
+
+**Windows, Mac or Linux with your own Node.js** (`desktop-charts-vX.Y.Z.zip`, a much smaller download)
 
 You need **Node.js 18 or newer** first (the LTS version from [nodejs.org](https://nodejs.org)).
 That's the only thing to install; there are no npm packages.
 
-**Windows**
+*Windows*
 1. Install Node.js from [nodejs.org](https://nodejs.org) (the LTS button) with the default options.
-2. Download the zip above, right-click it and choose **Extract All**.
+2. Download `desktop-charts-vX.Y.Z.zip`, right-click it and choose **Extract All**.
 3. Open the `desktop-charts` folder and double-click `start-windows.bat`.
    If Windows says "Windows protected your PC", click **More info → Run anyway**.
 
-**Mac**
+*Mac*
 1. Install Node.js from [nodejs.org](https://nodejs.org) (the LTS button) and run the installer.
-2. Download the zip above and double-click it to unzip.
+2. Download `desktop-charts-vX.Y.Z.zip` and double-click it to unzip.
 3. Open the `desktop-charts` folder, right-click `start-mac.command` and choose **Open**, then
    **Open** again. You only need to do this the first time; after that a double-click works.
 
-**Linux**
+*Linux*
 1. Install Node.js 18 or newer (check with `node --version`).
-2. Download and unzip the zip above.
+2. Download and unzip `desktop-charts-vX.Y.Z.zip`.
 3. In a terminal, `cd` into the `desktop-charts` folder and run `node server.js`, then open
    http://localhost:8787.
+
+**Data without any login.** Out of the box the app shows free delayed prices from Yahoo Finance:
+futures (`/ES`, `/NQ`, `/YM`, `/RTY`, `/GC`, `/SI`, `/CL`, the micros `/MES`, `/MNQ`, `/MGC` and more, as the
+continuous front month, about 10 minutes behind), stocks, ETFs, indexes and crypto. Charts and the
+watchlist refresh every 15 to 20 seconds. Add a tastytrade login (below) for real-time data. Only the
+symbols and timeframes you open are sent to Yahoo. Yahoo's data is unofficial and for personal use;
+if it can't be reached, the app falls back to generated demo prices.
+
+**Light or dark.** The sun / moon button at the top right switches between the dark theme and a
+light theme with white charts (also in Settings → Display → Theme).
 
 The charts open at **http://localhost:8787** in their own Chrome or Edge app window (no tabs or address bar), which remembers its size and position. If neither browser is installed, your default browser opens instead. To always use a normal tab, set `APPWINDOW=0` near the top of the start script. Leave the black server window open while you chart.
 
 When a new version is out, the status bar at the bottom shows **Update available** with a link
 to the release. The release page starts with these update steps:
 
-1. Download `desktop-charts-vX.Y.Z.zip` from the **Assets** list.
+1. Download the same kind of zip you started with from the **Assets** list: `desktop-charts-windows-vX.Y.Z.zip`
+   (Node.js included) or `desktop-charts-vX.Y.Z.zip`.
 2. Close the app if it's running (the chart window and the black server window).
 3. Unzip the download. Inside is a `desktop-charts` folder.
 4. Copy everything in it into your existing `desktop-charts` folder, replacing the files.
@@ -135,8 +155,8 @@ downloads or installs anything by itself. Turn it off with `node server.js --no-
 
 ## Files
 
-- `server.js` — tiny local web server + tastytrade REST (OAuth token, quote token, symbol lookup)
-- `public/js/datafeed.js` — DXLink websocket client (candles, quotes) and the demo feed
+- `server.js` — tiny local web server + tastytrade REST (OAuth token, quote token, symbol lookup) + free Yahoo Finance data
+- `public/js/datafeed.js` — DXLink websocket client (candles, quotes), the free delayed feed and the demo feed
 - `public/js/indicators.js` — indicator math and registry (add new ones here)
 - `public/js/profile.js` — volume profile / TPO math and drawing
 - `public/js/drawings.js` — drawing tools
@@ -162,7 +182,9 @@ git push origin v1.2.0
 ```
 
 The [Release workflow](.github/workflows/release.yml) zips the tagged files into
-`desktop-charts-v1.2.0.zip` and publishes it as a GitHub Release with
+`desktop-charts-v1.2.0.zip`, builds `desktop-charts-windows-v1.2.0.zip` (the same files plus the newest
+Node.js LTS `node.exe`, checked against nodejs.org's checksums, and `START-HERE.txt` from `.github/windows/`),
+and publishes both as a GitHub Release with
 the update steps from [`.github/release-notes.md`](.github/release-notes.md) followed by
 auto-generated notes, and adds a `VERSION` file that powers the update notice. Only committed files go in, so `config.json` (your tastytrade
 credentials), `.env` files and logs can't leak. Repo-only files (the screenshots in `docs/`)

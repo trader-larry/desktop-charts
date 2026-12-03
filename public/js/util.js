@@ -55,6 +55,8 @@ export const ICONS = {
   area: P('<path d="M3 17l5-6 4 3 8-9v15H3z"/>'),
   ha: P('<rect x="5" y="6" width="4" height="12"/><rect x="15" y="4" width="4" height="10"/><path d="M7 3v3M17 14v6"/>'),
   close: P('<path d="M6 6l12 12M18 6L6 18"/>'),
+  sun: P('<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>'),
+  moon: P('<path d="M20 14.5A8 8 0 019.5 4a8 8 0 1010.5 10.5z"/>'),
   settings: P('<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>'),
 };
 export function hydrateIcons(root = document) {
@@ -144,4 +146,16 @@ export function niceStep(raw) {
   const p = Math.pow(10, Math.floor(Math.log10(raw)));
   const n = raw / p;
   return (n < 1.5 ? 1 : n < 2.25 ? 2 : n < 3.5 ? 2.5 : n < 7.5 ? 5 : 10) * p;
+}
+
+// ---------- light / dark theme ----------
+// main.js sets theme.light at startup (before any chart is drawn). Near-white line and text colours
+// (the default for text drawings, VWAP, Open, POC ...) would vanish on a white chart, so ink() draws
+// them dark in the light theme. Saved colours are not changed, so switching back restores them.
+export const theme = { light: false };
+export function ink(c) {
+  if (!theme.light || typeof c !== 'string') return c;
+  const m = /^#([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(c); if (!m) return c;
+  const n = parseInt(m[1], 16), lum = 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255);
+  return lum > 200 ? '#131722' + (m[2] || '') : c;
 }

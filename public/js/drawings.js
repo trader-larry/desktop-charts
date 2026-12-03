@@ -1,5 +1,5 @@
 // Drawing tools: rendering (series primitive) + mouse interaction.
-import { fmtPrice, uid, clamp } from './util.js';
+import { fmtPrice, uid, clamp, ink, theme } from './util.js';
 
 export const DRAW_TOOLS = [
   { id: 'trend', icon: 'trend', title: 'Trend line', n: 2 },
@@ -220,7 +220,7 @@ class DrawPrimitive {
       if (hasPriceLabel(d) || (d.id === o.sel && d.type !== 'vline' && !horiz)) {
         for (const p of d.type === 'hline' || d.type === 'hray' ? [d.pts[0]] : d.pts) {
           const y = o.series.priceToCoordinate(p.p); if (y == null) continue;
-          views.push({ coordinate: () => y, text: () => fmtPrice(p.p), textColor: () => '#fff', backColor: () => d.color, visible: () => true, tickVisible: () => true });
+          views.push({ coordinate: () => y, text: () => fmtPrice(p.p), textColor: () => '#fff', backColor: () => ink(d.color), visible: () => true, tickVisible: () => true });
         }
       }
     }
@@ -236,6 +236,7 @@ class DrawPrimitive {
   }
   drawOne(ctx, sz, d, selected) {
     const o = this.o;
+    d = { ...d, color: ink(d.color) }; // near-white drawings show dark on the light theme
     const P = d.pts.map((p) => o.toXY(p));
     ctx.save();
     ctx.strokeStyle = d.color; ctx.fillStyle = d.color; ctx.lineWidth = d.width || 1;
@@ -293,7 +294,7 @@ class DrawPrimitive {
     }
     if (selected && d.type !== 'frvp') {
       ctx.setLineDash([]);
-      for (const p of P) if (p) { ctx.beginPath(); ctx.fillStyle = '#131313'; ctx.strokeStyle = d.color; ctx.lineWidth = 1.5; ctx.arc(p.x, p.y, 4.5, 0, 7); ctx.fill(); ctx.stroke(); }
+      for (const p of P) if (p) { ctx.beginPath(); ctx.fillStyle = theme.light ? '#ffffff' : '#131313'; ctx.strokeStyle = d.color; ctx.lineWidth = 1.5; ctx.arc(p.x, p.y, 4.5, 0, 7); ctx.fill(); ctx.stroke(); }
     }
     ctx.restore();
   }

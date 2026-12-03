@@ -272,6 +272,105 @@ function decode(data, fieldsByType) {
   return out;
 }
 
+// ======================= Free delayed feed (Yahoo Finance via the local server) =======================
+// Used when there is no tastytrade login. The server fetches the bars; this polls for the newest ones.
+const FREE_POLL_MS = 15000, FREE_POLL_DAILY_MS = 60000, FREE_QUOTE_MS = 20000;
+export class FreeFeed {
+  constructor() { this.mode = 'free'; this.onQuote = () => {}; this.onStatus = () => {}; this.subs = new Map(); this.quoteInfos = []; this.failures = 0; }
+  async init() {
+    this.onStatus('connecting', 'Loading free delayed data…');
+    const r = await fetch('/api/free/resolve?symbol=' + encodeURIComponent('/ES'));
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || 'Free data is not reachable');
+    this.ok();
+    this.qTimer = setInterval(() => this.pollQuotes(), FREE_QUOTE_MS);
+  }
+  ok() { this.failures = 0; this.onStatus('live', 'Free delayed data from Yahoo Finance: futures are about 10 minutes behind, stocks up to 15 minutes. Connect tastytrade in Settings for real-time data.', 'Delayed'); }
+  fail(e) { if (++this.failures >= 2) this.onStatus('err', `Free data: ${e.message}`, 'Data error'); }
+  async resolve(symbol) {
+    const r = await fetch('/api/free/resolve?symbol=' + encodeURIComponent(symbol));
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || 'Symbol not found');
+    return j;
+  }
+  async search(q) {
+    const r = await fetch('/api/free/search?q=' + encodeURIComponent(q));
+    return r.ok ? r.json() : [];
+  }
+  async bars(info, tf, rth, since) {
+    const qs = new URLSearchParams({ symbol: info.symbol, tf: tf.id, rth: rth ? '1' : '0' });
+    if (since) qs.set('since', since);
+    const r = await fetch('/api/free/bars?' + qs);
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+    return j.bars || [];
+  }
+  // Charts on the same symbol + timeframe share one poller.
+  subscribeChart(info, tf, opts, onBars) {
+    const rth = !!(opts.rth && info.kind === 'equity' && tf.sec < 86400);
+    const key = `${info.symbol}|${tf.id}|${rth}`;
+    let st = this.subs.get(key);
+    if (!st) {
+      st = { key, info, tf, rth, listeners: new Set(), bars: [], loaded: false, timer: null };
+      this.subs.set(key, st);
+      st.listeners.add(onBars);
+      this.load(st);
+    } else {
+      st.listeners.add(onBars);
+      if (st.loaded) setTimeout(() => { if (st.listeners.has(onBars)) onBars(st.bars.map((b) => ({ ...b })), st.bars.length ? 'reset' : 'nodata'); }, 0);
+    }
+    return () => {
+      st.listeners.delete(onBars);
+      if (st.listeners.size || this.subs.get(key) !== st) return;
+      this.subs.delete(key); clearTimeout(st.timer); st.dead = true;
+    };
+  }
+  emit(st, arr, kind) { for (const fn of [...st.listeners]) { try { fn(arr.map((b) => ({ ...b })), kind); } catch (e) { console.error(e); } } }
+  async load(st) {
+    try {
+      st.bars = await this.bars(st.info, st.tf, st.rth);
+      if (st.dead) return;
+      st.loaded = true; this.ok();
+      this.emit(st, st.bars, st.bars.length ? 'reset' : 'nodata');
+    } catch (e) {
+      if (st.dead) return;
+      console.warn('free data', st.key, e); this.fail(e);
+      st.timer = setTimeout(() => this.load(st), 20000);
+      return;
+    }
+    this.schedule(st);
+  }
+  schedule(st) { if (!st.dead) st.timer = setTimeout(() => this.poll(st), st.tf.sec >= 86400 ? FREE_POLL_DAILY_MS : FREE_POLL_MS); }
+  async poll(st) {
+    try {
+      const last = st.bars[st.bars.length - 1];
+      const fresh = await this.bars(st.info, st.tf, st.rth, last ? last.time : 0);
+      if (st.dead) return;
+      this.ok();
+      const from = last ? last.time : 0;
+      const upd = fresh.filter((b) => b.time >= from);
+      let changed = [];
+      for (const b of upd) {
+        const cur = st.bars[st.bars.length - 1];
+        if (cur && cur.time === b.time) {
+          if (cur.close !== b.close || cur.high !== b.high || cur.low !== b.low || cur.volume !== b.volume) { st.bars[st.bars.length - 1] = b; changed.push(b); }
+        } else if (!cur || b.time > cur.time) { st.bars.push(b); changed.push(b); }
+      }
+      if (changed.length) this.emit(st, changed, 'update');
+    } catch (e) { if (!st.dead) { console.warn('free data poll', st.key, e); this.fail(e); } }
+    this.schedule(st);
+  }
+  setQuoteSymbols(infos) { this.quoteInfos = infos; this.pollQuotes(); }
+  async pollQuotes() {
+    const syms = [...new Set(this.quoteInfos.map((i) => i.symbol))];
+    if (!syms.length) return;
+    try {
+      const list = await fetch('/api/free/quotes?symbols=' + encodeURIComponent(syms.join(','))).then((r) => r.json());
+      for (const q of list || []) if (q && q.symbol && q.last != null) this.onQuote(q);
+    } catch (e) { console.warn('free quotes', e); }
+  }
+}
+
 // ======================= Demo feed (no credentials) =======================
 const DEMO_BASE = { SPY: 580, QQQ: 505, IWM: 225, AAPL: 231, NVDA: 138, TSLA: 255, MSFT: 418, AMZN: 188, META: 575, AMD: 145,
   '/ES': 5820, '/NQ': 20350, '/CL': 69.5, '/GC': 2760, '/RTY': 2230, 'BTC/USD': 77500, 'ETH/USD': 2600, SPX: 5810 };
