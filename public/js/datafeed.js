@@ -341,22 +341,32 @@ export class FreeFeed {
     this.schedule(st);
   }
   schedule(st) { if (!st.dead) st.timer = setTimeout(() => this.poll(st), st.tf.sec >= 86400 ? FREE_POLL_DAILY_MS : FREE_POLL_MS); }
+  // Yahoo's newest intraday futures bars are provisional (open = high = low = close, no volume, some
+  // minutes missing) and get filled in a few minutes later. So each poll asks for the last 30 minutes
+  // again, adds bars that were missing, and redraws the chart when an earlier bar was corrected.
   async poll(st) {
     try {
       const last = st.bars[st.bars.length - 1];
-      const fresh = await this.bars(st.info, st.tf, st.rth, last ? last.time : 0);
+      const since = last ? last.time - (st.tf.sec < 86400 ? Math.max(1800, 3 * st.tf.sec) : 0) : 0;
+      const fresh = await this.bars(st.info, st.tf, st.rth, since);
       if (st.dead) return;
       this.ok();
-      const from = last ? last.time : 0;
-      const upd = fresh.filter((b) => b.time >= from);
-      let changed = [];
-      for (const b of upd) {
-        const cur = st.bars[st.bars.length - 1];
-        if (cur && cur.time === b.time) {
-          if (cur.close !== b.close || cur.high !== b.high || cur.low !== b.low || cur.volume !== b.volume) { st.bars[st.bars.length - 1] = b; changed.push(b); }
-        } else if (!cur || b.time > cur.time) { st.bars.push(b); changed.push(b); }
+      if (!fresh.length) { this.schedule(st); return; }
+      const lastTime = last ? last.time : 0;
+      const keep = st.bars.filter((b) => b.time < fresh[0].time);
+      const window = new Map(st.bars.filter((b) => b.time >= fresh[0].time).map((b) => [b.time, b]));
+      const same = (a, b) => a && a.open === b.open && a.close === b.close && a.high === b.high && a.low === b.low && a.volume === b.volume;
+      let reset = false; const changed = [];
+      for (const b of fresh) {
+        if (same(window.get(b.time), b)) continue;
+        if (b.time < lastTime) reset = true; // an earlier bar was filled in or corrected
+        changed.push(b);
       }
-      if (changed.length) this.emit(st, changed, 'update');
+      // keep any of our bars in the window that Yahoo didn't send back this time
+      const merged = new Map([...window, ...fresh.map((b) => [b.time, b])]);
+      st.bars = keep.concat([...merged.values()].sort((a, b) => a.time - b.time));
+      if (reset) this.emit(st, st.bars, 'reset');
+      else if (changed.length) this.emit(st, changed, 'update');
     } catch (e) { if (!st.dead) { console.warn('free data poll', st.key, e); this.fail(e); } }
     this.schedule(st);
   }
