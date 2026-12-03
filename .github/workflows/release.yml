@@ -3,7 +3,8 @@
 # How to release: push a version tag, for example
 #   git tag v1.0.0 && git push origin v1.0.0
 # This workflow then zips the tagged files (minus anything marked
-# export-ignore in .gitattributes) and attaches the zip to a new release
+# export-ignore in .gitattributes), builds a Windows zip that also contains
+# a portable Node.js, and attaches both zips to a new release
 # whose notes start with the update steps in .github/release-notes.md, followed
 # by auto-generated notes. Edit the notes on GitHub afterwards if you like.
 #
@@ -42,6 +43,28 @@ jobs:
           unzip -l "$ZIP"
           echo "ZIP=$ZIP" >> "$GITHUB_ENV"
 
+      # A second download for Windows users who don't want to install anything:
+      # the same files plus a portable Node.js (node.exe) in a "node" folder, which
+      # start-windows.bat and open-charts.vbs use when it's there, and START-HERE.txt.
+      - name: Build the Windows zip with Node.js included
+        run: |
+          WINZIP="${APP_NAME}-windows-${GITHUB_REF_NAME}.zip"
+          # Newest Node.js LTS, checked against nodejs.org's published checksums.
+          NODE_VER=$(curl -fsSL https://nodejs.org/dist/index.json | jq -r '[.[] | select(.lts != false)][0].version')
+          NODE_ZIP="node-${NODE_VER}-win-x64.zip"
+          curl -fsSLO "https://nodejs.org/dist/${NODE_VER}/${NODE_ZIP}"
+          curl -fsSL "https://nodejs.org/dist/${NODE_VER}/SHASUMS256.txt" | grep " ${NODE_ZIP}\$" | sha256sum -c -
+          mkdir -p win && unzip -q "$ZIP" -d win && unzip -q "$NODE_ZIP" -d nodejs
+          mkdir -p "win/${APP_NAME}/node"
+          cp "nodejs/node-${NODE_VER}-win-x64/node.exe" "nodejs/node-${NODE_VER}-win-x64/LICENSE" "win/${APP_NAME}/node/"
+          # Windows line endings so Notepad shows it properly everywhere.
+          sed 's/$/\r/' .github/windows/START-HERE.txt > "win/${APP_NAME}/START-HERE.txt"
+          # zip reads default options from a $ZIP environment variable, which holds the
+          # other zip's name here, so leave it out.
+          (cd win && env -u ZIP -u ZIPOPT zip -qr "../$WINZIP" "$APP_NAME")
+          unzip -l "$WINZIP" | tail -n 3
+          echo "WINZIP=$WINZIP" >> "$GITHUB_ENV"
+
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -49,7 +72,7 @@ jobs:
           # The update steps go first, with this release's zip name filled in;
           # GitHub's auto-generated notes (what changed) follow.
           sed "s/vX\.Y\.Z/${GITHUB_REF_NAME}/g" .github/release-notes.md > notes.md
-          gh release create "$GITHUB_REF_NAME" "$ZIP" \
+          gh release create "$GITHUB_REF_NAME" "$ZIP" "$WINZIP" \
             --title "$GITHUB_REF_NAME" \
             --notes-file notes.md \
             --generate-notes

@@ -1,5 +1,5 @@
 // Volume profile + TPO computation and canvas rendering (as Lightweight Charts series primitives).
-import { fmtVol } from './util.js';
+import { fmtVol, ink } from './util.js';
 
 // ---------- computation ----------
 export function volumeProfile(bars, rowSize, vaPct = 0.7) {
@@ -115,10 +115,10 @@ function drawVP(ctx, size, series, it, st) {
       ctx.fillRect(dir > 0 ? x0 : x0 - total, top, total, h);
     }
     if (i === p.poc) {
-      ctx.fillStyle = st.pocColor; ctx.fillRect(dir > 0 ? x0 : x0 - total, top + h / 2 - 1, total, 2);
+      ctx.fillStyle = ink(st.pocColor); ctx.fillRect(dir > 0 ? x0 : x0 - total, top + h / 2 - 1, total, 2);
     }
     if (st.labels && h >= 11 && p.tot[i] > 0) {
-      ctx.fillStyle = '#d1d4dccc';
+      ctx.fillStyle = ink('#d1d4dccc');
       const tx = dir > 0 ? x0 + total + 3 : x0 - total - 3;
       ctx.textAlign = dir > 0 ? 'left' : 'right';
       ctx.fillText(fmtVol(p.tot[i]), tx, top + h / 2);
@@ -129,13 +129,13 @@ function drawVP(ctx, size, series, it, st) {
   const xa = it.anchor === 'right' ? 0 : x0, xb = it.anchor === 'left' || it.anchor === 'right' ? size.width : ext;
   ctx.lineWidth = 1;
   if (st.lines) {
-    ctx.strokeStyle = st.pocColor; ctx.setLineDash([]);
+    ctx.strokeStyle = ink(st.pocColor); ctx.setLineDash([]);
     if (yP != null) { ctx.beginPath(); ctx.moveTo(xa, Math.round(yP) + 0.5); ctx.lineTo(xb, Math.round(yP) + 0.5); ctx.stroke(); }
     ctx.strokeStyle = st.vaLineColor; ctx.setLineDash([4, 4]);
     for (const y of [yH, yL]) if (y != null) { ctx.beginPath(); ctx.moveTo(xa, Math.round(y) + 0.5); ctx.lineTo(xb, Math.round(y) + 0.5); ctx.stroke(); }
     ctx.setLineDash([]);
     if (it.anchor !== 'left' && it.anchor !== 'right' && it.x1 - it.x0 > 40) {
-      ctx.fillStyle = '#d1d4dcaa'; ctx.textAlign = 'right'; ctx.textBaseline = 'bottom';
+      ctx.fillStyle = ink('#d1d4dcaa'); ctx.textAlign = 'right'; ctx.textBaseline = 'bottom';
       if (yP != null) ctx.fillText('POC', xb - 2, yP - 2);
       if (yH != null) ctx.fillText('VAH', xb - 2, yH - 2);
       if (yL != null) ctx.fillText('VAL', xb - 2, yL - 2);
@@ -169,7 +169,7 @@ function drawTPO(ctx, size, series, it, st) {
     const [top, bot] = yy; if (bot < -2 || top > size.height + 2) continue;
     const h = Math.max(1, bot - top - (bot - top > 3 ? 1 : 0));
     const inVA = i >= p.vaLo && i <= p.vaHi;
-    if (i === p.poc) { ctx.fillStyle = st.pocColor + '33'; ctx.fillRect(x0 - 1, top, p.cnt[i] * cw + 2, h); }
+    if (i === p.poc) { ctx.fillStyle = ink(st.pocColor) + '33'; ctx.fillRect(x0 - 1, top, p.cnt[i] * cw + 2, h); }
     p.rows[i].forEach((per, k) => {
       const c = TPO_COLORS[per % TPO_COLORS.length];
       const x = x0 + k * cw;
@@ -181,14 +181,14 @@ function drawTPO(ctx, size, series, it, st) {
   const yIbH = series.priceToCoordinate(p.ibHi), yIbL = series.priceToCoordinate(p.ibLo);
   if (st.ib && yIbH != null && yIbL != null) { ctx.fillStyle = '#f0b90b'; ctx.fillRect(x0 - 3, yIbH, 2, yIbL - yIbH); }
   const yO = series.priceToCoordinate(p.open), yC = series.priceToCoordinate(p.close);
-  ctx.fillStyle = '#d1d4dc';
+  ctx.fillStyle = ink('#d1d4dc');
   if (yO != null) ctx.fillRect(x0 - 6, yO - 1, 4, 2);
   if (yC != null) { ctx.beginPath(); ctx.arc(x0 - 4, yC, 2, 0, 7); ctx.fill(); }
   // POC / VA lines for the session
   ctx.lineWidth = 1;
   const xe = it.x1 - 2;
   const yP = series.priceToCoordinate(p.pocPrice);
-  if (yP != null) { ctx.strokeStyle = st.pocColor; ctx.beginPath(); ctx.moveTo(x0, Math.round(yP) + .5); ctx.lineTo(it.extendPoc ? size.width : xe, Math.round(yP) + .5); ctx.stroke(); }
+  if (yP != null) { ctx.strokeStyle = ink(st.pocColor); ctx.beginPath(); ctx.moveTo(x0, Math.round(yP) + .5); ctx.lineTo(it.extendPoc ? size.width : xe, Math.round(yP) + .5); ctx.stroke(); }
   ctx.strokeStyle = st.vaLineColor; ctx.setLineDash([3, 3]);
   for (const v of [p.vah, p.val]) { const y = series.priceToCoordinate(v); if (y != null) { ctx.beginPath(); ctx.moveTo(x0, Math.round(y) + .5); ctx.lineTo(xe, Math.round(y) + .5); ctx.stroke(); } }
   ctx.setLineDash([]);

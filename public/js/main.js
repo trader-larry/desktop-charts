@@ -1,7 +1,7 @@
 import { createChart, createTextWatermark, CandlestickSeries, BarSeries, LineSeries, AreaSeries, CrosshairMode, LineStyle } from '/vendor/lightweight-charts.mjs';
-import { symbolKind } from './util.js';
+import { symbolKind, theme, ink } from './util.js';
 import { TIMEFRAMES, tfById, ICONS, hydrateIcons, $, $$, el, uid, fmtPrice, decimalsFor, fmtVol, TZ_CHOICES, fmtTick, fmtCrosshair, sessionKeyFn, parts } from './util.js';
-import { TastyFeed, DemoFeed } from './datafeed.js';
+import { TastyFeed, FreeFeed, DemoFeed } from './datafeed.js';
 import { INDICATORS, CATEGORIES, defaults } from './indicators.js';
 import { Drawings, DRAW_TOOLS, SPECIAL_TOOLS, DRAW_COLORS, STYLED_TYPES, LABEL_TYPES, hasPriceLabel, LINE_STYLES, LINE_WIDTHS, dashFor } from './drawings.js';
 
@@ -23,17 +23,18 @@ const LAYOUTS = [
   { id: '24', name: '24 charts, 12 × 2', r: grid(12, 2) },
 ];
 const layoutById = (id) => LAYOUTS.find((l) => l.id === id) || LAYOUTS[0];
-const layoutIcon = (l) => `<svg viewBox="0 0 24 24" class="lay-ic">${l.r.map(([x, y, w, h]) => `<rect x="${3 + x * 18 + 0.8}" y="${4 + y * 16 + 0.8}" width="${w * 18 - 1.6}" height="${h * 16 - 1.6}" rx="1"/>`).join('')}</svg>`;
+const layoutIcon = (l) => `<svg viewBox="0 0 24 24" class="lay-ic">${l.r.map(([x, y, w, h]) => `<rect x="${3 + x * 18 + 0.8}" y="${4 + y * 16 + 0.8}" width="${Math.max(0.4, w * 18 - 1.6)}" height="${Math.max(0.4, h * 16 - 1.6)}" rx="1"/>`).join('')}</svg>`;
 ICONS.maximize = '<svg viewBox="0 0 24 24"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg>';
 ICONS.restore = '<svg viewBox="0 0 24 24"><path d="M4 14h6v6M20 10h-6V4M10 14l-7 7M14 10l7-7"/></svg>';
 
 // ===================== persisted state =====================
 const KEY = 'charts.state.v1';
 const DEFAULT_BG = '#0f0f0f';
+const DEFAULT_BG_LIGHT = '#ffffff';
 const defaultIndicators = () => [{ id: uid(), type: 'volume', params: defaults('volume') }, { id: uid(), type: 'vpvr', params: defaults('vpvr') }];
 const DEFAULT_STATE = {
   tz: 'local', rth: false, grid: false, showWatch: true,
-  watchlist: ['SPY', 'QQQ', 'IWM', 'AAPL', 'NVDA', 'TSLA', '/ES', '/NQ', '/CL', '/GC', 'BTC/USD'],
+  watchlist: ['/ES', '/NQ', '/YM', '/RTY', '/GC', '/SI', '/CL', 'SPY', 'QQQ', 'IWM', 'AAPL', 'NVDA', 'TSLA', 'BTC/USD'],
   favorites: ['vpvr', 'tpo', 'avwap', 'vwap'],
   perSymbol: {},
   layout: '1', active: 0,
@@ -58,13 +59,24 @@ if (WIN !== 'main') {
 }
 // Migrate the single-chart state (symbol / tf / chartType / indicators at the top level) to chart #1.
 if (!Array.isArray(S.panes) || !S.panes.length) {
-  S.panes = [{ symbol: S.symbol || 'SPY', tf: S.tf || '5m', chartType: S.chartType || 'candles', indicators: Array.isArray(S.indicators) ? S.indicators : defaultIndicators() }];
+  S.panes = [{ symbol: S.symbol || '/ES', tf: S.tf || '5m', chartType: S.chartType || 'candles', indicators: Array.isArray(S.indicators) ? S.indicators : defaultIndicators() }];
 }
 delete S.symbol; delete S.tf; delete S.chartType; delete S.indicators;
 S.sync = { ...DEFAULT_STATE.sync, ...(S.sync || {}) };
 S.panes.forEach((c) => { c.id ||= uid(); }); // stable id per chart, used to keep drawings on their own chart
 S.indicatorDefaults ||= {};
-S.chartBg ||= DEFAULT_BG; // chart background colour
+S.chartBg ||= DEFAULT_BG; // chart background colour (dark theme)
+S.chartBgLight ||= DEFAULT_BG_LIGHT; // chart background colour (light theme)
+if (S.theme !== 'light') S.theme = 'dark';
+theme.light = S.theme === 'light';
+document.documentElement.dataset.theme = S.theme;
+document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme.light ? '#ffffff' : '#131313');
+// The chart background of the current theme, and the colours that go with each theme.
+const bgKey = () => (theme.light ? 'chartBgLight' : 'chartBg');
+const chartBgColor = () => S[bgKey()];
+const CHART_COLORS = theme.light
+  ? { text: '#131722', sep: '#e0e3eb', grid: '#f0f3fa', cross: '#9598a1', crossLabel: '#131722', border: '#e0e3eb', watermark: 'rgba(19, 23, 34, 0.08)' }
+  : { text: '#b2b5be', sep: '#262626', grid: '#1a1a1a', cross: '#787b86', crossLabel: '#363a45', border: '#262626', watermark: 'rgba(178, 181, 190, 0.12)' };
 if (S.themeBg === undefined) S.themeBg = true; // also tint the app (toolbars, watchlist, status bar) to match the chart background
 S.margins = { top: 8, bottom: 8, right: 12, ...(S.margins || {}) }; // chart padding: top / bottom in % of the chart height, right in bars
 S.alerts ||= []; S.alertLog ||= []; if (S.alertSound === undefined) S.alertSound = true; // price alerts
@@ -205,12 +217,12 @@ class ChartPane {
     const self = this;
     this.chart = createChart(this.host, {
       autoSize: true,
-      layout: { background: { type: 'solid', color: S.chartBg }, textColor: '#b2b5be', fontSize: 12, fontFamily: getComputedStyle(document.body).fontFamily,
-        panes: { separatorColor: '#262626', separatorHoverColor: '#2962ff33', enableResize: true }, attributionLogo: false }, // credit is in the status bar instead
-      grid: { vertLines: { color: '#1a1a1a', visible: S.grid }, horzLines: { color: '#1a1a1a', visible: S.grid } },
-      crosshair: { mode: CrosshairMode.Normal, vertLine: { color: '#787b86', style: LineStyle.Dashed, labelBackgroundColor: '#363a45' }, horzLine: { color: '#787b86', style: LineStyle.Dashed, labelBackgroundColor: '#363a45' } },
-      rightPriceScale: { borderColor: '#262626', scaleMargins: { top: S.margins.top / 100, bottom: S.margins.bottom / 100 } },
-      timeScale: { borderColor: '#262626', rightOffset: S.margins.right, barSpacing: 7, timeVisible: true, secondsVisible: false,
+      layout: { background: { type: 'solid', color: chartBgColor() }, textColor: CHART_COLORS.text, fontSize: 12, fontFamily: getComputedStyle(document.body).fontFamily,
+        panes: { separatorColor: CHART_COLORS.sep, separatorHoverColor: '#2962ff33', enableResize: true }, attributionLogo: false }, // credit is in the status bar instead
+      grid: { vertLines: { color: CHART_COLORS.grid, visible: S.grid }, horzLines: { color: CHART_COLORS.grid, visible: S.grid } },
+      crosshair: { mode: CrosshairMode.Normal, vertLine: { color: CHART_COLORS.cross, style: LineStyle.Dashed, labelBackgroundColor: CHART_COLORS.crossLabel }, horzLine: { color: CHART_COLORS.cross, style: LineStyle.Dashed, labelBackgroundColor: CHART_COLORS.crossLabel } },
+      rightPriceScale: { borderColor: CHART_COLORS.border, scaleMargins: { top: S.margins.top / 100, bottom: S.margins.bottom / 100 } },
+      timeScale: { borderColor: CHART_COLORS.border, rightOffset: S.margins.right, barSpacing: 7, timeVisible: true, secondsVisible: false,
         tickMarkFormatter: (t, type) => fmtTick(t, type, S.tz) },
       localization: { timeFormatter: (t) => fmtCrosshair(t, S.tz, self.tf.sec) },
     });
@@ -482,7 +494,7 @@ class ChartPane {
   renderLegend() {
     const L = this.legendEl; L.innerHTML = '';
     const multi = panes.length > 1;
-    const main = el('div', { class: 'l-main' }, `<span class="l-title" title="Change symbol">${this.info.symbol} · ${this.tf.id}${feed?.mode === 'live' ? '' : ' · Demo'}</span><span class="l-ohlc"></span>`);
+    const main = el('div', { class: 'l-main' }, `<span class="l-title" title="Change symbol">${this.info.symbol} · ${this.tf.id}${feed?.mode === 'demo' ? ' · Demo' : feed?.mode === 'free' ? ' · Delayed' : ''}</span><span class="l-ohlc"></span>`);
     main.querySelector('.l-title').addEventListener('click', (e) => { e.stopPropagation(); setActive(this); openSymbol(); });
     if (multi) {
       const mx = el('button', { class: 'l-max', title: maximized === this ? 'Restore layout (Alt+Enter)' : 'Maximize this chart (Alt+Enter)' }, `<span class="ic small">${maximized === this ? ICONS.restore : ICONS.maximize}</span>`);
@@ -529,8 +541,8 @@ class ChartPane {
     if (S.watermark) {
       const h = this.host.clientHeight || 400, w = this.host.clientWidth || 600;
       const big = Math.round(Math.max(28, Math.min(96, Math.min(h / 5, w / 7))));
-      lines.push({ text: this.info.symbol, color: 'rgba(178, 181, 190, 0.12)', fontSize: big, fontStyle: '600' });
-      const ds = this.description(); if (ds) lines.push({ text: ds.length > 40 ? ds.slice(0, 38).trim() + '…' : ds, color: 'rgba(178, 181, 190, 0.12)', fontSize: Math.round(big * 0.32) });
+      lines.push({ text: this.info.symbol, color: CHART_COLORS.watermark, fontSize: big, fontStyle: '600' });
+      const ds = this.description(); if (ds) lines.push({ text: ds.length > 40 ? ds.slice(0, 38).trim() + '…' : ds, color: CHART_COLORS.watermark, fontSize: Math.round(big * 0.32) });
     }
     try {
       if (!this.wm) this.wm = createTextWatermark(this.chart.panes()[0], { horzAlign: 'center', vertAlign: 'center', lines });
@@ -568,7 +580,7 @@ class ChartPane {
     const time = b?.time;
     $$('.l-ind', this.root).forEach((row) => {
       const h = this.handles.get(row.dataset.id); const v = row.querySelector('.vals'); if (!v) return;
-      v.innerHTML = h && time != null ? (h.legend(time) || []).map((x) => `<span style="color:${x.c}">${x.v}</span>`).join('') : '';
+      v.innerHTML = h && time != null ? (h.legend(time) || []).map((x) => `<span style="color:${ink(x.c)}">${x.v}</span>`).join('') : '';
     });
   }
   // the bar that contains time t (for crosshair sync between different timeframes)
@@ -601,7 +613,7 @@ class ChartPane {
     if (!d) { bar.classList.add('hidden'); return; }
     const dr = this.drawings;
     bar.innerHTML = '';
-    for (const c of DRAW_COLORS) bar.append(el('div', { class: 'sw' + (d.color === c ? ' on' : ''), style: `background:${c}`, title: c, onclick: () => { dr.updateSelected({ color: c }); this.renderDrawBar(dr.selected()); } }));
+    for (const c of DRAW_COLORS) bar.append(el('div', { class: 'sw' + (d.color === c ? ' on' : ''), style: `background:${ink(c)}`, title: c, onclick: () => { dr.updateSelected({ color: c }); this.renderDrawBar(dr.selected()); } }));
     bar.append(el('div', { class: 'sep' }));
     const shared = !d.pane;
     bar.append(el('button', { class: 'tb-btn small scope-btn' + (shared ? ' on' : ''), title: shared ? 'Showing on every chart of this symbol. Click to keep it on this chart only' : 'Showing on this chart only. Click to show it on every chart of this symbol',
@@ -1348,7 +1360,8 @@ window.addEventListener('storage', (e) => {
   if (changed.has('alerts') || changed.has('alertLog')) alertsChanged();
   if (changed.has('windows') && $('#layoutDD').classList.contains('open')) renderLayoutMenu();
   if (changed.has('layouts')) renderSavedBtn?.();
-  if (changed.has('chartBg') || changed.has('margins')) applyChartStyle(changed.has('margins'));
+  if (changed.has('theme')) { location.reload(); return; }
+  if (changed.has('chartBg') || changed.has('chartBgLight') || changed.has('margins')) applyChartStyle(changed.has('margins'));
 });
 
 // ===================== top bar =====================
@@ -1425,7 +1438,7 @@ function chartImage(pane) {
       ctx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
       ctx.textBaseline = 'alphabetic';
       const x = r.left - hostR.left, y = r.top - hostR.top + r.height * 0.78;
-      ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(15,15,15,0.9)'; ctx.lineJoin = 'round';
+      ctx.lineWidth = 3; ctx.strokeStyle = theme.light ? 'rgba(255,255,255,0.9)' : 'rgba(15,15,15,0.9)'; ctx.lineJoin = 'round';
       ctx.strokeText(txt, x, y);
       ctx.fillStyle = cs.color; ctx.fillText(txt, x, y);
     }
@@ -1659,7 +1672,7 @@ function renderDetail() {
   const d = $('#wlDetail'); const q = quotes.get(info.symbol) || {};
   const last = bars[bars.length - 1]?.close ?? q.last;
   const ch = q.prevClose && last != null ? last - q.prevClose : null;
-  d.innerHTML = `<div style="color:#fff;font-weight:600">${info.symbol}</div><div>${info.name || ''}</div>
+  d.innerHTML = `<div style="color:var(--strong);font-weight:600">${info.symbol}</div><div>${info.name || ''}</div>
     <div class="big">${fmtPrice(last)} <span style="font-size:13px" class="${ch == null ? '' : ch >= 0 ? 'up' : 'down'}">${ch == null ? '' : `${ch >= 0 ? '+' : ''}${fmtPrice(ch, decimalsFor(last))} (${(ch / q.prevClose * 100).toFixed(2)}%)`}</span></div>
     ${extLine(info.symbol, q) ? `<div class="wl-ext on detail">${extLine(info.symbol, q)}</div>` : ''}
     ${q.bid ? `<div>Bid ${fmtPrice(q.bid)} · Ask ${fmtPrice(q.ask)}</div>` : ''}${q.high ? `<div>Day range ${fmtPrice(q.low)} – ${fmtPrice(q.high)}</div>` : ''}${q.volume ? `<div>Volume ${fmtVol(q.volume)}</div>` : ''}`;
@@ -1671,8 +1684,8 @@ async function openSettings() {
   openModal('#setModal');
   $('#cfgMsg').textContent = '';
   const st = await fetch('/api/status').then((r) => r.json()).catch(() => ({}));
-  $('#connInfo').textContent = st.forcedDemo ? 'Started with --demo: using demo data.' : st.mode === 'live' ? `Connected (data level: ${st.level || 'api'}).` : st.configured ? `Credentials saved but connection failed: ${st.error || 'unknown error'}` : 'Not connected. Using demo data.';
-  $('#tzSelect').value = S.tz; $('#optRth').checked = S.rth; $('#optGrid').checked = S.grid; $('#optBg').value = S.chartBg; $('#optThemeBg').checked = S.themeBg; fillMargins(); $('#optShade').checked = S.shadeEth; $('#optWatermark').checked = S.watermark;
+  $('#connInfo').textContent = st.forcedDemo ? 'Started with --demo: using demo data.' : st.mode === 'live' ? `Connected (data level: ${st.level || 'api'}).` : st.configured ? `Credentials saved but connection failed: ${st.error || 'unknown error'}` : st.mode === 'free' ? 'Not connected. Using free delayed data from Yahoo Finance (futures about 10 minutes behind). Add a tastytrade login below for real-time data; it is optional.' : 'Not connected. Using demo data.';
+  $('#tzSelect').value = S.tz; $('#optRth').checked = S.rth; $('#optGrid').checked = S.grid; $('#optBg').value = chartBgColor(); $('#optThemeBg').checked = S.themeBg; $('#optTheme').value = S.theme; fillMargins(); $('#optShade').checked = S.shadeEth; $('#optWatermark').checked = S.watermark;
 }
 $('#settingsBtn').addEventListener('click', openSettings);
 $('#tzSelect').innerHTML = TZ_CHOICES.map(([v, n]) => `<option value="${v}">${n}</option>`).join('');
@@ -1692,28 +1705,38 @@ function applyThemeBg() {
   const root = document.documentElement.style;
   const n = parseInt(S.chartBg.slice(1), 16), lum = 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255);
   // The app's text and icons are light, so a light background would make them unreadable: keep the default dark theme then.
-  if (!S.themeBg || S.chartBg.toLowerCase() === DEFAULT_BG || lum > 110) { for (const k in THEME_STEPS) root.removeProperty(k); return; }
+  if (theme.light || !S.themeBg || S.chartBg.toLowerCase() === DEFAULT_BG || lum > 110) { for (const k in THEME_STEPS) root.removeProperty(k); return; }
   for (const [k, d] of Object.entries(THEME_STEPS)) root.setProperty(k, shiftHex(S.chartBg, d));
 }
 function applyChartStyle(scrollRight = false) {
-  document.documentElement.style.setProperty('--chart-bg', S.chartBg);
+  document.documentElement.style.setProperty('--chart-bg', chartBgColor());
   applyThemeBg();
   for (const p of panes) {
-    p.chart.applyOptions({ layout: { background: { type: 'solid', color: S.chartBg } }, timeScale: { rightOffset: S.margins.right },
+    p.chart.applyOptions({ layout: { background: { type: 'solid', color: chartBgColor() } }, timeScale: { rightOffset: S.margins.right },
       rightPriceScale: { scaleMargins: { top: S.margins.top / 100, bottom: S.margins.bottom / 100 } } });
     if (scrollRight) p.chart.timeScale().scrollToPosition(S.margins.right, false);
   }
 }
 const clampNum = (v, lo, hi, def) => { const n = Number(v); return isFinite(n) && v !== '' ? Math.min(hi, Math.max(lo, n)) : def; };
-$('#optBg').addEventListener('input', (e) => { S.chartBg = e.target.value; save(); applyChartStyle(); });
+$('#optBg').addEventListener('input', (e) => { S[bgKey()] = e.target.value; save(); applyChartStyle(); });
 $('#optThemeBg').addEventListener('change', (e) => { S.themeBg = e.target.checked; save(); applyThemeBg(); });
-$('#optBgReset').addEventListener('click', () => { S.chartBg = DEFAULT_BG; $('#optBg').value = DEFAULT_BG; save(); applyChartStyle(); });
+$('#optBgReset').addEventListener('click', () => { S[bgKey()] = theme.light ? DEFAULT_BG_LIGHT : DEFAULT_BG; $('#optBg').value = chartBgColor(); save(); applyChartStyle(); });
+// Light / dark theme. Charts, drawings and indicators pick their colours when they are created, so the
+// window reloads (everything is saved first); other open windows follow through the storage event.
+function setTheme(t) {
+  if (t === S.theme) return;
+  S.theme = t; saveNow(); location.reload();
+}
+$('#optTheme').addEventListener('change', (e) => setTheme(e.target.value));
+$('#themeBtn').addEventListener('click', () => setTheme(theme.light ? 'dark' : 'light'));
+$('#themeBtn').title = theme.light ? 'Switch to the dark theme' : 'Switch to the light theme';
+$('#themeBtn .ic').dataset.icon = theme.light ? 'moon' : 'sun';
 for (const [id, k, hi] of [['#optMarTop', 'top', 40], ['#optMarBottom', 'bottom', 40], ['#optMarRight', 'right', 200]]) {
   $(id).addEventListener('input', (e) => { const v = clampNum(e.target.value, 0, hi, null); if (v == null) return; S.margins[k] = v; save(); applyChartStyle(k === 'right'); });
 }
 $('#optMarReset').addEventListener('click', () => { S.margins = { top: 8, bottom: 8, right: 12 }; fillMargins(); save(); applyChartStyle(true); });
 function fillMargins() { $('#optMarTop').value = S.margins.top; $('#optMarBottom').value = S.margins.bottom; $('#optMarRight').value = S.margins.right; }
-document.documentElement.style.setProperty('--chart-bg', S.chartBg); applyThemeBg();
+document.documentElement.style.setProperty('--chart-bg', chartBgColor()); applyThemeBg();
 $('#optGrid').addEventListener('change', (e) => { S.grid = e.target.checked; save(); for (const p of panes) p.chart.applyOptions({ grid: { vertLines: { visible: S.grid }, horzLines: { visible: S.grid } } }); });
 $('#cfgSave').addEventListener('click', async () => {
   $('#cfgMsg').textContent = 'Connecting…';
@@ -1794,9 +1817,16 @@ async function boot() {
     feed = new TastyFeed(); feed.onStatus = setConn;
     try { await feed.init(); } catch (e) { console.error(e); feed = null; }
   }
+  // No tastytrade login (or it failed): free delayed data, or demo data if that can't be reached.
+  if (!feed && (status.mode === 'free' || (status.configured && status.error && !status.forcedDemo))) {
+    feed = new FreeFeed(); feed.onStatus = setConn;
+    try { await feed.init(); } catch (e) { console.error(e); feed = null; }
+    if (feed && status.configured && status.error) setConn('err', `tastytrade login failed, showing free delayed data: ${status.error}`, 'Delayed (login failed)');
+  }
   if (!feed) {
     feed = new DemoFeed(); feed.onStatus = setConn; await feed.init();
     if (status.configured && status.error) setConn('err', `tastytrade login failed, showing demo data: ${status.error}`, 'Demo (login failed)');
+    else if (status.mode === 'free') setConn('demo', 'Free delayed data could not be reached (check your internet connection), so these are generated demo prices.', 'Demo (offline)');
   }
   feed.onQuote = (q) => { quotes.set(q.symbol, { ...(quotes.get(q.symbol) || {}), ...Object.fromEntries(Object.entries(q).filter(([, v]) => v != null && !Number.isNaN(v))) }); paintQuote(q.symbol); if (q.symbol === active?.info.symbol) renderDetail(); checkAlerts(q.symbol, alertPrice(quotes.get(q.symbol))); };
   applyLayout(S.layout);

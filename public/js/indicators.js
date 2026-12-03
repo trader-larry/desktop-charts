@@ -2,7 +2,7 @@
 // handle: { update(bars), destroy(), legend(time) -> [{ v, c }], prepare?() }
 import { LineSeries, HistogramSeries, LineStyle } from '/vendor/lightweight-charts.mjs';
 import { ProfilePrimitive, BandFillPrimitive, volumeProfile, tpoProfile } from './profile.js';
-import { fmtPrice, fmtVol, niceStep, parts } from './util.js';
+import { fmtPrice, fmtVol, niceStep, parts, ink } from './util.js';
 
 // ---------- math ----------
 const src = (b, s) => (s === 'open' ? b.open : s === 'high' ? b.high : s === 'low' ? b.low : s === 'hl2' ? (b.high + b.low) / 2 : s === 'hlc3' ? (b.high + b.low + b.close) / 3 : s === 'ohlc4' ? (b.open + b.high + b.low + b.close) / 4 : b.close);
@@ -72,15 +72,23 @@ function toLine(bars, vals) { const out = []; for (let i = 0; i < bars.length; i
 function indexer(bars) { const m = new Map(); bars.forEach((b, i) => m.set(b.time, i)); return m; }
 const fmt = (v) => fmtPrice(v);
 
+// Near-white colours drawn dark on the light theme (see ink() in util.js).
+function inked(o) {
+  if (!o) return o;
+  const out = { ...o };
+  for (const k of ['color', 'lineColor', 'axisLabelColor']) if (k in out) out[k] = ink(out[k]);
+  if (out.axisLabelColor !== o.axisLabelColor) out.axisLabelTextColor = textOn(out.axisLabelColor);
+  return out;
+}
 function makeHandle(ctx) {
   const series = [];
   const prims = [];
   const lines = [];
   return {
     series, prims, lines,
-    add(type, opts, pane = 0) { const s = ctx.chart.addSeries(type, opts, pane); series.push(s); return s; },
+    add(type, opts, pane = 0) { const s = ctx.chart.addSeries(type, inked(opts), pane); series.push(s); return s; },
     prim(p, s = ctx.main) { s.attachPrimitive(p); prims.push([s, p]); return p; },
-    pline(opts) { const l = ctx.main.createPriceLine({ lineVisible: false, axisLabelVisible: true, price: 0, ...opts }); lines.push(l); return l; },
+    pline(opts) { const l = ctx.main.createPriceLine({ lineVisible: false, axisLabelVisible: true, price: 0, ...inked(opts) }); lines.push(l); return l; },
     destroy() {
       for (const [s, p] of prims) { try { s.detachPrimitive(p); } catch {} }
       for (const l of lines) { try { ctx.main.removePriceLine(l); } catch {} }

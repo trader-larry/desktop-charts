@@ -1,0 +1,41 @@
+DESKTOP CHARTS - HOW TO START
+=============================
+
+Everything the app needs is in this folder, including Node.js (in the
+"node" folder). You don't need to install anything, and you don't need a
+GitHub account or any login.
+
+FIRST TIME
+1. Double-click "start-windows" (start-windows.bat).
+   If Windows says "Windows protected your PC", click "More info" and then
+   "Run anyway". That only happens the first time.
+2. A black window opens (that's the chart server), then the charts open in
+   their own window. Keep the black window open while you chart. Closing it
+   stops the app.
+
+EVERY TIME AFTER THAT
+Double-click "start-windows" again. Or double-click "make-shortcut" once to
+put a "Charts" icon on your desktop that starts everything for you.
+
+USING IT
+- Futures symbols start with a slash: /ES, /NQ, /YM, /RTY, /GC, /SI, /CL,
+  and the micros /MES, /MNQ, /MGC. Click the symbol at the top left, or just
+  start typing on the chart.
+- White background: click the sun button at the top right (or Settings,
+  the gear, then Display, then Theme). Click the moon to go back to dark.
+- Drawing tools are on the left: trend line, horizontal line, rectangle,
+  text, fib and more. Click a drawing to select it, press Delete to remove it.
+- Timeframes are along the top: 1m 2m 5m 15m 30m 1h 4h D W.
+
+ABOUT THE DATA
+Prices are free delayed data from Yahoo Finance. Futures are about 10
+minutes behind and show the front-month contract. It's for practice and
+looking at charts, not for timing live trades. If you have a tastytrade
+account you can add it in Settings for real-time data (optional).
+
+UPDATES
+When a new version is out, the bottom bar shows "Update available".
+Click it, download the "windows" zip, close the app, and copy the new files
+over this folder. Your layouts and drawings are kept.
+
+This is a charting tool, not financial advice.

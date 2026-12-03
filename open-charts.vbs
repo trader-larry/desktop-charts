@@ -21,12 +21,16 @@ If WScript.Arguments.Count > 0 Then
 End If
 
 If Not ServerUp() Then
-  If sh.Run("cmd /c where node", 0, True) <> 0 Then
-    MsgBox "Node.js is not installed. Get the LTS version from https://nodejs.org and try again.", 16, "Charts"
+  ' The Windows download includes Node.js in the "node" folder; otherwise use the installed one.
+  Dim node : node = "node"
+  If fso.FileExists(dir & "\node\node.exe") Then
+    node = """" & dir & "\node\node.exe"""
+  ElseIf sh.Run("cmd /c where node", 0, True) <> 0 Then
+    MsgBox "Node.js is not installed. Get the LTS version from https://nodejs.org and try again, or download the Windows version of the app that includes it.", 16, "Charts"
     WScript.Quit 1
   End If
   ' 7 = minimized, not focused. Close that window to stop the server.
-  sh.Run "cmd /c title Charts server & node server.js", 7, False
+  sh.Run "cmd /c title Charts server & " & node & " server.js", 7, False
   For i = 1 To 60
     WScript.Sleep 250
     If ServerUp() Then Exit For

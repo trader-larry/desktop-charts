@@ -43,6 +43,7 @@
         <button class="tb-btn icon-btn" id="alertsBtn" title="Price alerts (Alt+A adds one at the cursor)"><span class="ic" data-icon="bell"></span><span class="badge hidden" id="alertsBadge"></span></button>
         <div class="dd-menu" id="alertsMenu"></div>
       </div>
+      <button class="tb-btn icon-btn" id="themeBtn" title="Switch between light and dark"><span class="ic" data-icon="sun"></span></button>
       <button class="tb-btn icon-btn" id="settingsBtn" title="Settings and data connection"><span class="ic" data-icon="gear"></span></button>
       <button class="tb-btn icon-btn" id="watchToggle" title="Toggle watchlist"><span class="ic" data-icon="list"></span></button>
     </header>
@@ -155,7 +156,7 @@
   <div id="setModal" class="modal hidden narrow" role="dialog" aria-label="Settings">
     <div class="modal-head"><h2>Settings</h2><button class="x" data-close>×</button></div>
     <div class="set-body">
-      <h3>tastytrade data connection</h3>
+      <h3>Data connection (tastytrade, optional)</h3>
       <p id="connInfo" class="muted"></p>
       <p class="muted">Paste the client secret and refresh token from your tastytrade personal OAuth app
         (tastytrade.com → My Profile → API → OAuth Applications → Manage → Create Grant).
@@ -166,13 +167,14 @@
       <div class="row-btns"><button class="btn primary" id="cfgSave">Save and connect</button><button class="btn" id="cfgClear">Remove credentials</button></div>
       <p id="cfgMsg" class="muted"></p>
       <h3>Display</h3>
+      <label>Theme<select id="optTheme"><option value="dark">Dark</option><option value="light">Light (white background)</option></select></label>
       <label>Time zone<select id="tzSelect"></select></label>
       <label class="row"><input id="optRth" type="checkbox" /> Regular trading hours only (stocks / ETFs)</label>
       <label class="row"><input id="optShade" type="checkbox" /> Shade extended hours (pre-market and after-hours) on intraday stock charts</label>
       <label class="row"><input id="optWatermark" type="checkbox" /> Symbol watermark (large faint symbol and description behind the chart)</label>
       <label class="row"><input id="optGrid" type="checkbox" /> Show grid</label>
       <div class="set-row"><span>Chart background</span><input id="optBg" type="color" /><button class="btn small" id="optBgReset" type="button">Default</button></div>
-      <label class="row"><input id="optThemeBg" type="checkbox" /> Use the chart background for the whole app (toolbars, watchlist, status bar; dark colours only)</label>
+      <label class="row"><input id="optThemeBg" type="checkbox" /> Use the chart background for the whole app (toolbars, watchlist, status bar; dark theme and dark colours only)</label>
       <div class="set-row" title="Space between the candles and the edges of the chart">
         <span>Chart padding</span>
         <label class="inl">Top <input id="optMarTop" type="number" min="0" max="40" step="1" />%</label>
