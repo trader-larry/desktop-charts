@@ -362,9 +362,9 @@ export class FreeFeed {
         if (b.time < lastTime) reset = true; // an earlier bar was filled in or corrected
         changed.push(b);
       }
-      // keep any of our bars in the window that Yahoo didn't send back this time
-      const merged = new Map([...window, ...fresh.map((b) => [b.time, b])]);
-      st.bars = keep.concat([...merged.values()].sort((a, b) => a.time - b.time));
+      // Yahoo's answer replaces everything in its window, so a bar that is gone (or moved) doesn't linger.
+      if ([...window.keys()].some((t) => !fresh.some((b) => b.time === t))) reset = true;
+      st.bars = keep.concat(fresh);
       if (reset) this.emit(st, st.bars, 'reset');
       else if (changed.length) this.emit(st, changed, 'update');
     } catch (e) { if (!st.dead) { console.warn('free data poll', st.key, e); this.fail(e); } }

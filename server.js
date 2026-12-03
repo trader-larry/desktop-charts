@@ -226,10 +226,19 @@ async function yfBars(appSymbol, tfId, opts = {}) {
     let t = ts[i];
     // Daily and weekly bars: put them at noon UTC of their trading date, so the date reads right in any time zone.
     if (tf.daily) { const [y, mo, d] = ymd(t, tz).split('-').map(Number); t = Date.UTC(y, mo - 1, d, 12) / 1000; }
+    // Intraday: Yahoo stamps the newest point with the time of the latest price (e.g. 15:05:15), not the
+    // start of its bar, so it would draw as an extra bar. Put it on its bar's start time.
+    else { const step = tf.group ? 3600 : tf.sec; t = Math.floor(t / step) * step; }
     bars.push({ time: t, open: o, high: h ?? Math.max(o, c), low: l ?? Math.min(o, c), close: c, volume: qd.volume?.[i] || 0 });
   }
-  // The newest daily bar sometimes comes twice (today's partial bar); keep the last one per time.
-  const byTime = new Map(); for (const b of bars) byTime.set(b.time, b);
+  // Two points for the same bar (the latest price on top of its bar, or today's daily bar twice): merge them.
+  const byTime = new Map();
+  for (const b of bars) {
+    const cur = byTime.get(b.time);
+    if (!cur) { byTime.set(b.time, b); continue; }
+    if (tf.daily) { byTime.set(b.time, b); continue; }
+    cur.high = Math.max(cur.high, b.high); cur.low = Math.min(cur.low, b.low); cur.close = b.close; cur.volume = Math.max(cur.volume, b.volume);
+  }
   bars = [...byTime.values()].sort((a, b) => a.time - b.time);
   if (tf.group) bars = groupBars(bars, tf.sec, map.kind);
   return { bars, meta: res.meta || {}, map };
