@@ -222,6 +222,10 @@ class DrawPrimitive {
           const y = o.series.priceToCoordinate(p.p); if (y == null) continue;
           views.push({ coordinate: () => y, text: () => fmtPrice(p.p), textColor: () => '#fff', backColor: () => ink(d.color), visible: () => true, tickVisible: () => true });
         }
+        if (d.type === 'rect' && d.mid && d.pts[1]) {
+          const mp = (d.pts[0].p + d.pts[1].p) / 2, y = o.series.priceToCoordinate(mp);
+          if (y != null) views.push({ coordinate: () => y, text: () => fmtPrice(mp), textColor: () => '#fff', backColor: () => ink(d.color), visible: () => true, tickVisible: () => true });
+        }
       }
     }
     this._axis = views;
@@ -251,6 +255,10 @@ class DrawPrimitive {
       case 'rect': if (P[0] && P[1]) {
         ctx.fillStyle = d.color + '22'; ctx.fillRect(P[0].x, P[0].y, P[1].x - P[0].x, P[1].y - P[0].y);
         ctx.strokeRect(P[0].x, P[0].y, P[1].x - P[0].x, P[1].y - P[0].y);
+        if (d.mid) { // 50% line: always dotted, at the midpoint price
+          const y = o.series.priceToCoordinate((d.pts[0].p + d.pts[1].p) / 2);
+          if (y != null) { ctx.setLineDash(dashFor('dotted', d.width || 1)); line({ x: P[0].x, y }, { x: P[1].x, y }); }
+        }
       } break;
       case 'circle': if (P[0] && P[1]) {
         const r = dist(P[0], P[1]);
