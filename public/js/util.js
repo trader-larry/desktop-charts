@@ -161,10 +161,11 @@ export function ink(c) {
 }
 
 // ---------- stray prints ----------
-// Late or out-of-sequence trades (common in pre-market / after-hours data) show up as a lone wick far
-// above or below every bar around it. A wick is cut back when it reaches more than 6 typical bar
-// ranges past its own body AND more than 4 typical ranges past the highest high / lowest low of the
-// 10 bars on either side, so a real spike with bars trading near it is kept.
+// Late or out-of-sequence trades (common in pre-market / after-hours data) show up as wicks far
+// above or below every bar around them. A wick is cut back when it reaches more than 6 typical bar
+// ranges past its own body AND more than 4 typical ranges past every candle body (open/close) of the
+// 10 bars on either side. Bodies, not wicks, are the reference, so a few stray prints next to each
+// other don't vouch for one another, while a real move (bars opening/closing out there) is kept.
 // Returns a new array (bars that were cut are copies; the input is not changed).
 // `from`: only check bars from this index on. Bars near the right edge only have neighbours on the left.
 export function cleanPrints(bars, from = 0) {
@@ -177,7 +178,8 @@ export function cleanPrints(bars, from = 0) {
       if (j === i) continue;
       const x = bars[j];
       rng.push(x.high - x.low); up.push(x.high - Math.max(x.open, x.close)); dn.push(Math.min(x.open, x.close) - x.low);
-      if (x.high > nbHi) nbHi = x.high; if (x.low < nbLo) nbLo = x.low;
+      const xt = Math.max(x.open, x.close), xb = Math.min(x.open, x.close);
+      if (xt > nbHi) nbHi = xt; if (xb < nbLo) nbLo = xb;
     }
     if (rng.length < 4) continue;
     const typ = Math.max(med(rng), Math.abs(b.close) * 0.0005);
