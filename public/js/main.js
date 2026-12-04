@@ -351,13 +351,14 @@ class ChartPane {
     setTimeout(() => this.placePaneLegends(), 50);
   }
 
-  // hide stray late prints (lone wicks far from every bar around them) on intraday charts
+  // hide stray late prints (wicks or candles far from every bar around them) on intraday charts
   cleanOn() { return S.cleanPrints && this.tf.sec < 86400; }
   onBars(arr, kind) {
     if (kind === 'nodata') { toast(`No ${this.tf.id} candles received for ${this.info.symbol} yet. If this persists, send a screenshot of the browser console (F12).`, 8000); return; }
     if (kind === 'reset') {
       const first = this.needFit; // stays true until the view is restored, so the default range is not remembered
-      this.bars = this.cleanOn() ? cleanPrints(arr) : arr;
+      this.raw = arr.map((b) => ({ ...b }));
+      this.bars = this.cleanOn() ? cleanPrints(this.raw) : arr;
       this.shown = this.transform(this.bars);
       this.mainSeries.applyOptions({ priceFormat: this.priceFormat() });
       this.mainSeries.setData(this.shown.map((b) => this.asSeries(b)));
@@ -370,15 +371,33 @@ class ChartPane {
       this.drawings.redraw();
     } else {
       const bars = this.bars; const changed = [];
+      const clean = this.cleanOn(), raw = (this.raw ||= []);
       for (const b of arr) {
         const last = bars[bars.length - 1];
         if (last && b.time === last.time) { Object.assign(last, b); changed.push(last); }
         else if (!last || b.time > last.time) { bars.push({ ...b }); changed.push(bars[bars.length - 1]); }
+        if (clean) { const r = raw[raw.length - 1]; if (r && b.time === r.time) Object.assign(r, b); else if (!r || b.time > r.time) raw.push({ ...b }); }
       }
       if (!changed.length) return;
-      if (this.cleanOn()) { // the newest bars only have neighbours on the left: re-check them on every tick
-        const k = Math.max(0, bars.length - changed.length - 1), fixed = cleanPrints(bars, k);
-        for (let i = k; i < bars.length; i++) if (fixed[i] !== bars[i]) Object.assign(bars[i], { high: fixed[i].high, low: fixed[i].low });
+      if (clean && raw.length === bars.length) {
+        // re-check the last couple of dozen bars from the raw data: the newest ones only now get
+        // neighbours on their right, so a bar can turn out stray (or real) a few bars later
+        const k = Math.max(0, raw.length - changed.length - 12), fixed = cleanPrints(raw, k);
+        let older = false;
+        for (let i = k; i < bars.length; i++) {
+          const f = fixed[i], c = bars[i];
+          if (f.open === c.open && f.high === c.high && f.low === c.low && f.close === c.close) continue;
+          Object.assign(c, { open: f.open, high: f.high, low: f.low, close: f.close });
+          if (!changed.includes(c)) { changed.push(c); older = true; }
+        }
+        if (older) { // an earlier bar changed: redraw everything, like a reset
+          this.shown = this.transform(bars);
+          this.mainSeries.setData(this.shown.map((b) => this.asSeries(b)));
+          for (const h of this.handles.values()) try { h.update(bars, 'reset'); } catch (e) { console.error(e); }
+          this.updateLegendMain(undefined);
+          if (this === active) renderDetail();
+          return;
+        }
       }
       if (this.cfg.chartType === 'ha') { this.shown = this.transform(bars); this.mainSeries.update(this.asSeries(this.shown[this.shown.length - 1])); }
       else for (const b of changed) this.mainSeries.update(this.asSeries(b));

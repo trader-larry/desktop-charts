@@ -161,33 +161,31 @@ export function ink(c) {
 }
 
 // ---------- stray prints ----------
-// Late or out-of-sequence trades (common in pre-market / after-hours data) show up as wicks far
-// above or below every bar around them. A wick is cut back when it reaches more than 6 typical bar
-// ranges past its own body AND more than 4 typical ranges past every candle body (open/close) of the
-// 10 bars on either side. Bodies, not wicks, are the reference, so a few stray prints next to each
-// other don't vouch for one another, while a real move (bars opening/closing out there) is kept.
-// Returns a new array (bars that were cut are copies; the input is not changed).
-// `from`: only check bars from this index on. Bars near the right edge only have neighbours on the left.
+// Late or out-of-sequence trades (common in pre-market / after-hours data) show up as wicks, or whole
+// candles, far away from where the market is trading. A price counts as stray when fewer than a quarter
+// of the 20 bars around it (10 each side) have a candle body (open..close) within 8 typical bar ranges
+// of it. Counting bodies on both sides means a handful of stray bars next to each other can't vouch for
+// one another, while a real move or gap is kept (the bars after it trade there).
+// Stray opens/closes are flattened to the previous close; stray highs/lows are cut back to the body.
+// Returns copies of bars[from..] (same length as bars; earlier entries are the input's own objects).
 export function cleanPrints(bars, from = 0) {
-  const n = bars.length, W = 10, out = from ? bars.slice() : bars.map((b) => b);
+  const n = bars.length, W = 10, out = bars.slice();
   const med = (a) => { if (!a.length) return 0; a.sort((x, y) => x - y); return a[a.length >> 1]; };
   for (let i = Math.max(0, from); i < n; i++) {
-    const b = bars[i], rng = [], up = [], dn = [];
-    let nbHi = -Infinity, nbLo = Infinity;
-    for (let j = Math.max(0, i - W); j <= Math.min(n - 1, i + W); j++) {
-      if (j === i) continue;
-      const x = bars[j];
-      rng.push(x.high - x.low); up.push(x.high - Math.max(x.open, x.close)); dn.push(Math.min(x.open, x.close) - x.low);
-      const xt = Math.max(x.open, x.close), xb = Math.min(x.open, x.close);
-      if (xt > nbHi) nbHi = xt; if (xb < nbLo) nbLo = xb;
-    }
-    if (rng.length < 4) continue;
-    const typ = Math.max(med(rng), Math.abs(b.close) * 0.0005);
-    const top = Math.max(b.open, b.close), bot = Math.min(b.open, b.close);
-    let { high, low } = b;
-    if (high - top > 6 * typ && high - nbHi > 4 * typ) high = top + med(up);
-    if (bot - low > 6 * typ && nbLo - low > 4 * typ) low = bot - med(dn);
-    if (high !== b.high || low !== b.low) out[i] = { ...b, high, low };
+    const b = bars[i], nb = [];
+    for (let j = Math.max(0, i - W); j <= Math.min(n - 1, i + W); j++) if (j !== i) nb.push(bars[j]);
+    if (nb.length < 6) { out[i] = { ...b }; continue; }
+    const typ = Math.max(med(nb.map((x) => x.high - x.low)), Math.abs(b.close) * 0.0004), tol = 8 * typ;
+    const need = Math.max(2, Math.ceil(nb.length / 4));
+    const ok = (v) => { let c = 0; for (const x of nb) if (v >= Math.min(x.open, x.close) - tol && v <= Math.max(x.open, x.close) + tol && ++c >= need) return true; return false; };
+    let { open, high, low, close } = b;
+    const prev = i > 0 ? out[i - 1].close : null;
+    if (!ok(open)) open = prev ?? close;
+    if (!ok(close)) close = ok(open) ? open : prev ?? open;
+    if (!ok(high)) high = Math.max(open, close);
+    if (!ok(low)) low = Math.min(open, close);
+    high = Math.max(high, open, close); low = Math.min(low, open, close);
+    out[i] = { ...b, open, high, low, close };
   }
   return out;
 }
