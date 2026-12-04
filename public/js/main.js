@@ -637,6 +637,7 @@ class ChartPane {
       bar.append(el('button', { class: 'tb-btn small' + (linked?.active ? ' on' : ''), title: linked ? 'Edit the alert on this line' : 'Alert me when price crosses this line',
         onclick: () => linked ? openAlertDialog({}, linked) : openAlertDialog({ symbol: this.info.symbol, price: roundPrice(d.pts[0].p, this.info.symbol), drawingId: d.id }) }, `<span class="ic">${ICONS.bell}</span>${linked ? 'Alert' : 'Add alert'}`));
     }
+    if (d.type === 'rect') bar.append(el('button', { class: 'tb-btn small' + (d.mid ? ' on' : ''), title: d.mid ? '50% line is shown. Click to hide it' : 'Show a dotted line at the 50% price level', onclick: () => { dr.updateSelected({ mid: !d.mid }); this.renderDrawBar(dr.selected()); } }, '50%'));
     if (d.type === 'fib') bar.append(el('button', { class: 'tb-btn small' + (d.extend ? ' on' : ''), onclick: () => { dr.updateSelected({ extend: !d.extend }); this.renderDrawBar(dr.selected()); } }, 'Extend'));
     bar.append(el('button', { class: 'tb-btn icon-btn small', title: 'Delete (Del)', onclick: () => dr.removeSelected() }, `<span class="ic">${ICONS.trash}</span>`));
     bar.classList.remove('hidden');
@@ -673,6 +674,8 @@ function openDrawingDialog(pane, d) {
   $('#dwWidth').value = String(d.width || 1);
   $('#dwLabelRow').classList.toggle('hidden', !LABEL_TYPES.includes(d.type));
   $('#dwLabel').checked = hasPriceLabel(d);
+  $('#dwMidRow').classList.toggle('hidden', d.type !== 'rect');
+  $('#dwMid').checked = !!d.mid;
   $('#dwColor').value = /^#[0-9a-f]{6}$/i.test(d.color) ? d.color : '#2962ff';
   const box = $('#dwPts'); box.innerHTML = '';
   const showP = d.type !== 'vline', showT = d.type !== 'hline';
@@ -710,6 +713,7 @@ function submitDrawingDialog() {
   const col = $('#dwColor').value; if (col.toLowerCase() !== String(d.color).toLowerCase()) patch.color = col;
   if (STYLED_TYPES.includes(d.type)) patch.style = $('#dwStyle').value;
   if (LABEL_TYPES.includes(d.type)) patch.priceLabel = $('#dwLabel').checked;
+  if (d.type === 'rect') patch.mid = $('#dwMid').checked;
   if (dr.sel !== d.id) dr.select(d.id);
   dr.updateSelected(patch);
   pane.renderDrawBar(dr.selected());
