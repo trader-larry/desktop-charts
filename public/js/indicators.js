@@ -258,6 +258,58 @@ export const INDICATORS = {
     },
   },
 
+  trange: {
+    name: 'Time range box (high/low of a time window)', short: 'Range box', cat: 'Technicals',
+    desc: 'Each day, boxes the high and low of a time window (New York time, default 7:00–9:30 AM) with a dotted 50% midline. Intraday charts only',
+    params: [
+      { key: 'start', label: 'Start time (New York)', type: 'text', def: '7:00 AM' },
+      { key: 'end', label: 'End time (New York)', type: 'text', def: '9:30 AM' },
+      { key: 'color', label: 'Box color', type: 'color', def: '#2962ff' },
+      { key: 'opacity', label: 'Fill strength (%)', type: 'int', def: 12, min: 1 },
+      { key: 'mid', label: 'Show 50% midline (dotted)', type: 'bool', def: true },
+      { key: 'midColor', label: 'Midline color', type: 'color', def: '#2962ff' },
+      { key: 'extend', label: 'Extend high/low/50% lines to the right after the window', type: 'bool', def: false },
+      { key: 'extendEnd', label: 'Extend until (New York)', type: 'text', def: '4:00 PM' },
+      { key: 'prices', label: "Show the latest box's high/low/50% on the price axis", type: 'bool', def: false },
+      { key: 'days', label: 'Days to show (0 = all)', type: 'int', def: 0, min: 0 },
+    ],
+    create(ctx, p) {
+      const h = makeHandle(ctx);
+      const d = (key) => INDICATORS.trange.params.find((x) => x.key === key).def;
+      const def = { name: 'Range', color: p.color || d('color'),
+        start: clockMinutes(p.start) ?? clockMinutes(d('start')), end: clockMinutes(p.end) ?? clockMinutes(d('end')) };
+      const extEnd = p.extend ? clockMinutes(p.extendEnd) ?? clockMinutes(d('extendEnd')) : null;
+      const prim = h.prim(new RangeBox(p, ctx));
+      const axis = p.prices ? [['H', 'hi'], ['50%', 'mid'], ['L', 'lo']].filter(([, k]) => k !== 'mid' || p.mid)
+        .map(([title, k]) => ({ k, l: h.pline({ title, axisLabelVisible: false, color: k === 'mid' ? (p.midColor || def.color) : def.color }) })) : [];
+      const showAxis = () => {
+        const r = prim.runs[prim.runs.length - 1];
+        for (const a of axis) {
+          if (!r) { a.l.applyOptions({ axisLabelVisible: false }); continue; }
+          a.l.applyOptions({ axisLabelVisible: true, price: a.k === 'mid' ? (r.hi + r.lo) / 2 : r[a.k] });
+        }
+      };
+      let n = -1, lastT = null;
+      return {
+        update(bs, kind) {
+          prim.bars = bs;
+          if (ctx.tf.sec >= 86400 || !bs.length) { prim.runs = []; n = -1; showAxis(); prim.requestUpdate?.(); return; }
+          // live ticks: the boxes only change when a bar is added (the newest box's high/low can move)
+          if (kind === 'update' && bs.length === n && bs[n - 1].time === lastT) { prim.refreshLast(); showAxis(); return; }
+          n = bs.length; lastT = bs[n - 1].time;
+          let runs = sessionRuns(bs, ctx.tf.sec, [def]);
+          if (p.days > 0) runs = runs.slice(-p.days);
+          if (extEnd != null) for (const r of runs) r.ext = extendTo(bs, r, def.end, extEnd);
+          prim.runs = runs;
+          showAxis();
+          prim.requestUpdate?.();
+        },
+        legend() { return [{ v: `${fmtClock(def.start)}–${fmtClock(def.end)}`, c: def.color }]; },
+        destroy: h.destroy,
+      };
+    },
+  },
+
   spxlevels: {
     name: 'SPX Levels (XSP)', short: 'SPX Levels', cat: 'Technicals',
     desc: "Today's pre-market SPX levels. Enter them as posted SPX prices; on an XSP chart they are divided by 10. 0 hides a level",
@@ -640,6 +692,69 @@ class SessionShade {
           c.fillStyle = theme.light ? darken(r.s.color) : r.s.color;
           c.fillText(label, left + 6, ty + 1);
         }
+      }
+    });
+  }
+}
+// ---------- time range box ----------
+// 420 -> "7:00 AM"
+function fmtClock(m) { if (m == null) return '?'; const hr = Math.floor(m / 60), mi = m % 60; return `${hr % 12 || 12}:${String(mi).padStart(2, '0')} ${hr < 12 ? 'AM' : 'PM'}`; }
+// Last bar index the box's lines extend to: bars after the window, up to extEnd (New York), without a
+// gap of more than 4 hours (weekend, holiday). Stops at the next box.
+export function extendTo(bs, r, winEnd, extEnd) {
+  let j = r.to;
+  if (extEnd === winEnd) return j;
+  for (let i = r.to + 1; i < bs.length; i++) {
+    if (bs[i].time - bs[i - 1].time > 4 * 3600) break;
+    if (!inWindow(etClock(bs[i].time).m, winEnd, extEnd)) break;
+    j = i;
+  }
+  return j;
+}
+class RangeBox extends SessionShade {
+  refreshLast() {
+    const n = this.bars.length - 1, b = this.bars[n]; if (!b) return;
+    for (const r of this.runs) {
+      if (r.to === n) { r.hi = Math.max(r.hi, b.high); r.lo = Math.min(r.lo, b.low); }
+    }
+    this.requestUpdate?.();
+  }
+  draw(target) {
+    if (!this.runs.length) return;
+    const ts = this.ctx.chart.timeScale(), s = this.ctx.main, p = this.p;
+    const vr = ts.getVisibleLogicalRange(); if (!vr) return;
+    const half = (ts.options().barSpacing || 6) / 2;
+    const alpha = Math.min(0.6, (p.opacity ?? 12) / 100 * (theme.light ? 1.25 : 1));
+    const color = ink(p.color || '#2962ff'), midColor = ink(p.midColor || color);
+    const edge = theme.light ? 0.9 : 0.8;
+    target.useMediaCoordinateSpace(({ context: c }) => {
+      const hl = (y, x0, x1) => { c.beginPath(); c.moveTo(x0, y); c.lineTo(x1, y); c.stroke(); };
+      for (const r of this.runs) {
+        const last = Math.max(r.to, r.ext ?? r.to);
+        if (last < vr.from - 1 || r.from > vr.to + 1) continue;
+        const x0 = ts.logicalToCoordinate(r.from), x1 = ts.logicalToCoordinate(r.to);
+        const yh = s.priceToCoordinate(r.hi), yl = s.priceToCoordinate(r.lo), ym = s.priceToCoordinate((r.hi + r.lo) / 2);
+        if (x0 == null || x1 == null || yh == null || yl == null) continue;
+        const left = Math.floor(x0 - half), w = Math.max(1, Math.ceil(x1 - x0 + 2 * half));
+        const top = Math.round(yh) + 0.5, bot = Math.round(yl) + 0.5;
+        if (alpha > 0) { c.fillStyle = hexA(color, alpha); c.fillRect(left, top, w, bot - top); }
+        c.strokeStyle = hexA(color, edge); c.lineWidth = 1; c.setLineDash([]);
+        c.strokeRect(left + 0.5, top, w - 1, bot - top);
+        let xe = null;
+        if (r.ext != null && r.ext > r.to) {
+          const xx = ts.logicalToCoordinate(r.ext);
+          if (xx != null) xe = Math.ceil(xx + half);
+        }
+        if (xe != null) { // extension: thin dashed high/low after the window
+          c.strokeStyle = hexA(color, edge * 0.8); c.setLineDash([4, 3]);
+          hl(top, left + w, xe); hl(bot, left + w, xe);
+        }
+        if (p.mid && ym != null) { // 50% line: dotted, like the rectangle tool's
+          const y = Math.round(ym) + 0.5;
+          c.strokeStyle = hexA(midColor, 0.95); c.setLineDash([2, 2]);
+          hl(y, left, xe ?? left + w);
+        }
+        c.setLineDash([]);
       }
     });
   }
