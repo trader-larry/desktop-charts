@@ -2,7 +2,7 @@
 // handle: { update(bars), destroy(), legend(time) -> [{ v, c }], prepare?() }
 import { LineSeries, HistogramSeries, LineStyle } from '/vendor/lightweight-charts.mjs';
 import { ProfilePrimitive, BandFillPrimitive, volumeProfile, tpoProfile } from './profile.js';
-import { fmtPrice, fmtVol, niceStep, parts, ink } from './util.js';
+import { fmtPrice, fmtVol, niceStep, parts, ink, theme } from './util.js';
 
 // ---------- math ----------
 const src = (b, s) => (s === 'open' ? b.open : s === 'high' ? b.high : s === 'low' ? b.low : s === 'hl2' ? (b.high + b.low) / 2 : s === 'hlc3' ? (b.high + b.low + b.close) / 3 : s === 'ohlc4' ? (b.open + b.high + b.low + b.close) / 4 : b.close);
@@ -204,6 +204,53 @@ export const INDICATORS = {
           const pdcIdx = pdcMin == null ? (prev ? prev.to : -1) : closeAtIdx(bs, pdcMin, openIdx >= 0 ? openIdx : bs.length);
           show(L.pdc, pdcIdx >= 0 ? bs[pdcIdx].close : null);
           if (L.mid) show(L.mid, t.midIdx >= 0 ? bs[t.midIdx].open : null);
+        },
+        legend() { return []; },
+        destroy: h.destroy,
+      };
+    },
+  },
+
+  fsessions: {
+    name: 'Futures sessions (Asia, London, New York)', short: 'Sessions', cat: 'Technicals',
+    desc: 'Shades the Asia, London and New York sessions on intraday charts. Times are New York time and can be changed',
+    params: [
+      { key: 'asia', label: 'Show Asia', type: 'bool', def: true },
+      { key: 'asiaStart', label: 'Asia start (New York)', type: 'text', def: '6:00 PM' },
+      { key: 'asiaEnd', label: 'Asia end (New York)', type: 'text', def: '3:00 AM' },
+      { key: 'asiaColor', label: 'Asia color', type: 'color', def: '#ab47bc' },
+      { key: 'london', label: 'Show London', type: 'bool', def: true },
+      { key: 'londonStart', label: 'London start (New York)', type: 'text', def: '3:00 AM' },
+      { key: 'londonEnd', label: 'London end (New York)', type: 'text', def: '9:30 AM' },
+      { key: 'londonColor', label: 'London color', type: 'color', def: '#2962ff' },
+      { key: 'ny', label: 'Show New York', type: 'bool', def: true },
+      { key: 'nyStart', label: 'New York start (New York)', type: 'text', def: '9:30 AM' },
+      { key: 'nyEnd', label: 'New York end (New York)', type: 'text', def: '4:00 PM' },
+      { key: 'nyColor', label: 'New York color', type: 'color', def: '#ff9800' },
+      { key: 'style', label: 'Shading', type: 'select', options: ['Full height', 'Session range box'], def: 'Full height' },
+      { key: 'opacity', label: 'Shading strength (%)', type: 'int', def: 10, min: 1 },
+      { key: 'labels', label: 'Show session names', type: 'bool', def: true },
+      { key: 'hilo', label: 'Show session high/low lines', type: 'bool', def: false },
+    ],
+    create(ctx, p) {
+      const h = makeHandle(ctx);
+      const defs = [['asia', 'Asia'], ['london', 'London'], ['ny', 'New York']].filter(([k]) => p[k]).map(([k, name]) => {
+        const d = INDICATORS.fsessions.params;
+        const def = (key) => d.find((x) => x.key === key).def;
+        return { name, color: p[k + 'Color'] || def(k + 'Color'),
+          start: clockMinutes(p[k + 'Start']) ?? clockMinutes(def(k + 'Start')), end: clockMinutes(p[k + 'End']) ?? clockMinutes(def(k + 'End')) };
+      });
+      const prim = h.prim(new SessionShade(p, ctx));
+      let n = -1, lastT = null;
+      return {
+        update(bs, kind) {
+          prim.bars = bs;
+          if (ctx.tf.sec >= 86400 || !bs.length) { prim.runs = []; n = -1; prim.requestUpdate?.(); return; }
+          // live ticks: the runs only change when a bar is added (the last run's high/low can move)
+          if (kind === 'update' && bs.length === n && bs[n - 1].time === lastT) { prim.refreshLast(); return; }
+          n = bs.length; lastT = bs[n - 1].time;
+          prim.runs = sessionRuns(bs, ctx.tf.sec, defs);
+          prim.requestUpdate?.();
         },
         legend() { return []; },
         destroy: h.destroy,
@@ -510,3 +557,96 @@ function profileDef(kind, name, short, desc) {
 
 export const CATEGORIES = ['Technicals', 'Volume & profile'];
 export function defaults(type) { const o = {}; for (const pr of INDICATORS[type].params) o[pr.key] = pr.def; return o; }
+
+// ---------- futures sessions ----------
+// Is minute-of-day m inside [start, end)? Handles sessions that wrap past midnight (Asia: 6 PM - 3 AM).
+function inWindow(m, start, end) { return start <= end ? m >= start && m < end : m >= start || m < end; }
+// Consecutive runs of bars per session: [{ s (session def), from, to, hi, lo }].
+// A bar belongs to the session its middle falls in, so on hourly bars the 9:00 bar counts as New York (9:30 open)
+// and no bar is in two sessions. A new run starts at the session's open, or after a gap of more than 4 hours
+// (weekend, holiday).
+export function sessionRuns(bs, tfSec, defs) {
+  const tfMin = tfSec / 60, out = [];
+  for (const s of defs) {
+    if (s.start == null || s.end == null || s.start === s.end) continue;
+    let cur = null;
+    for (let i = 0; i < bs.length; i++) {
+      const m = etClock(bs[i].time).m, mid = (m + tfMin / 2) % 1440;
+      const inside = inWindow(mid, s.start, s.end);
+      const fresh = (s.start - m + 1440) % 1440 < tfMin; // the open falls on/inside this bar
+      if (inside && cur && !fresh && bs[i].time - bs[cur.to].time <= Math.max(4 * 3600, tfSec)) {
+        cur.to = i; cur.hi = Math.max(cur.hi, bs[i].high); cur.lo = Math.min(cur.lo, bs[i].low);
+      } else if (inside) {
+        cur = { s, from: i, to: i, hi: bs[i].high, lo: bs[i].low }; out.push(cur);
+      } else cur = null;
+    }
+  }
+  return out;
+}
+const hexA = (hex, a) => { const m = /^#?([0-9a-f]{6})/i.exec(hex || ''); return m ? `#${m[1]}${Math.round(Math.max(0, Math.min(1, a)) * 255).toString(16).padStart(2, '0')}` : hex; };
+class SessionShade {
+  constructor(p, ctx) {
+    this.p = p; this.ctx = ctx; this.bars = []; this.runs = [];
+    this._views = [{ zOrder: () => 'bottom', renderer: () => this }];
+  }
+  attached({ requestUpdate }) { this.requestUpdate = requestUpdate; }
+  detached() { this.requestUpdate = null; }
+  paneViews() { return this._views; }
+  updateAllViews() {}
+  // the newest bar's high/low may have changed on a live tick
+  refreshLast() {
+    const n = this.bars.length - 1, b = this.bars[n]; if (!b) return;
+    for (const r of this.runs) if (r.to === n) { r.hi = Math.max(r.hi, b.high); r.lo = Math.min(r.lo, b.low); }
+    this.requestUpdate?.();
+  }
+  draw(target) {
+    if (!this.runs.length) return;
+    const ts = this.ctx.chart.timeScale(), s = this.ctx.main, p = this.p;
+    const vr = ts.getVisibleLogicalRange(); if (!vr) return;
+    const half = (ts.options().barSpacing || 6) / 2;
+    // the light chart is bright, so the same tint looks fainter there: give it a little more
+    const alpha = Math.min(0.6, (p.opacity || 10) / 100 * (theme.light ? 1.25 : 1));
+    const box = p.style === 'Session range box';
+    const bg = this.ctx.chart.options().layout?.background?.color || (theme.light ? '#ffffff' : '#131313');
+    target.useMediaCoordinateSpace(({ context: c, mediaSize: sz }) => {
+      c.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+      c.textBaseline = 'top';
+      for (const r of this.runs) {
+        if (r.to < vr.from - 1 || r.from > vr.to + 1) continue;
+        const x0 = ts.logicalToCoordinate(r.from), x1 = ts.logicalToCoordinate(r.to);
+        if (x0 == null || x1 == null) continue;
+        const left = Math.floor(x0 - half), w = Math.max(1, Math.ceil(x1 - x0 + 2 * half));
+        let top = 0, height = sz.height;
+        const yh = s.priceToCoordinate(r.hi), yl = s.priceToCoordinate(r.lo);
+        if (box) { if (yh == null || yl == null) continue; top = Math.round(yh) - 0.5; height = Math.max(1, Math.round(yl - yh) + 1); }
+        c.fillStyle = hexA(r.s.color, alpha);
+        c.fillRect(left, top, w, height);
+        if (box) { c.strokeStyle = hexA(r.s.color, Math.min(1, alpha * 5)); c.lineWidth = 1; c.strokeRect(left + 0.5, top, w - 1, height); }
+        if (p.hilo && yh != null && yl != null) {
+          c.strokeStyle = hexA(r.s.color, 0.85); c.lineWidth = 1; c.setLineDash([4, 3]);
+          c.beginPath(); c.moveTo(left, Math.round(yh) + 0.5); c.lineTo(left + w, Math.round(yh) + 0.5); c.moveTo(left, Math.round(yl) + 0.5); c.lineTo(left + w, Math.round(yl) + 0.5); c.stroke();
+          c.setLineDash([]);
+        }
+        if (p.labels) {
+          const label = r.s.name, tw = c.measureText(label).width;
+          if (tw + 12 > w) continue; // too narrow to label (zoomed out)
+          // full height: along the bottom edge, clear of the chart legend in the top-left corner,
+          // on a small chart-coloured tag so it reads over volume bars
+          const ty = box ? Math.max(2, top - 15) : sz.height - 18;
+          if (!box) {
+            c.fillStyle = bg; c.fillRect(left + 2, ty - 2, tw + 8, 16);
+            c.fillStyle = hexA(r.s.color, Math.min(0.35, alpha * 2.5)); c.fillRect(left + 2, ty - 2, tw + 8, 16);
+          }
+          c.fillStyle = theme.light ? darken(r.s.color) : r.s.color;
+          c.fillText(label, left + 6, ty + 1);
+        }
+      }
+    });
+  }
+}
+// slightly deeper shade of a colour, so labels stay readable on the white chart
+function darken(hex) {
+  const m = /^#?([0-9a-f]{6})/i.exec(hex || ''); if (!m) return hex;
+  const n = parseInt(m[1], 16), f = 0.75;
+  return '#' + [n >> 16, (n >> 8) & 255, n & 255].map((v) => Math.round(v * f).toString(16).padStart(2, '0')).join('');
+}
