@@ -159,3 +159,33 @@ export function ink(c) {
   const n = parseInt(m[1], 16), lum = 0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255);
   return lum > 200 ? '#131722' + (m[2] || '') : c;
 }
+
+// ---------- stray prints ----------
+// Late or out-of-sequence trades (common in pre-market / after-hours data) show up as a lone wick far
+// above or below every bar around it. A wick is cut back when it reaches more than 6 typical bar
+// ranges past its own body AND more than 4 typical ranges past the highest high / lowest low of the
+// 10 bars on either side, so a real spike with bars trading near it is kept.
+// Returns a new array (bars that were cut are copies; the input is not changed).
+// `from`: only check bars from this index on. Bars near the right edge only have neighbours on the left.
+export function cleanPrints(bars, from = 0) {
+  const n = bars.length, W = 10, out = from ? bars.slice() : bars.map((b) => b);
+  const med = (a) => { if (!a.length) return 0; a.sort((x, y) => x - y); return a[a.length >> 1]; };
+  for (let i = Math.max(0, from); i < n; i++) {
+    const b = bars[i], rng = [], up = [], dn = [];
+    let nbHi = -Infinity, nbLo = Infinity;
+    for (let j = Math.max(0, i - W); j <= Math.min(n - 1, i + W); j++) {
+      if (j === i) continue;
+      const x = bars[j];
+      rng.push(x.high - x.low); up.push(x.high - Math.max(x.open, x.close)); dn.push(Math.min(x.open, x.close) - x.low);
+      if (x.high > nbHi) nbHi = x.high; if (x.low < nbLo) nbLo = x.low;
+    }
+    if (rng.length < 4) continue;
+    const typ = Math.max(med(rng), Math.abs(b.close) * 0.0005);
+    const top = Math.max(b.open, b.close), bot = Math.min(b.open, b.close);
+    let { high, low } = b;
+    if (high - top > 6 * typ && high - nbHi > 4 * typ) high = top + med(up);
+    if (bot - low > 6 * typ && nbLo - low > 4 * typ) low = bot - med(dn);
+    if (high !== b.high || low !== b.low) out[i] = { ...b, high, low };
+  }
+  return out;
+}
