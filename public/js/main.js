@@ -65,6 +65,7 @@ delete S.symbol; delete S.tf; delete S.chartType; delete S.indicators;
 S.sync = { ...DEFAULT_STATE.sync, ...(S.sync || {}) };
 S.panes.forEach((c) => { c.id ||= uid(); }); // stable id per chart, used to keep drawings on their own chart
 S.indicatorDefaults ||= {};
+S.drawDefaults ||= {}; // per drawing type: { color, width, style, priceLabel, mid } saved with "Save as default"
 S.chartBg ||= DEFAULT_BG; // chart background colour (dark theme)
 S.chartBgLight ||= DEFAULT_BG_LIGHT; // chart background colour (light theme)
 if (S.theme !== 'light') S.theme = 'dark';
@@ -265,6 +266,8 @@ class ChartPane {
     });
     Object.assign(this.drawings, drawFlags);
     // New drawings stay on this chart; horizontal lines/rays show on every chart of the symbol.
+    // new drawings start with the style saved with "Save as default" in the drawing settings
+    this.drawings.styleNew = (d) => Object.assign(d, S.drawDefaults[d.type] || {});
     this.drawings.decorate = (d) => { if (!SHARED_BY_DEFAULT.includes(d.type)) d.pane = this.cfg.id; };
     this.drawings.onEdit = (d) => openDrawingDialog(this, d);
     this.drawings.onTool = (t) => { if (this === active) { currentTool = t; paintTools(t); } };
@@ -717,7 +720,7 @@ function openDrawingDialog(pane, d) {
   $('#dwTz').textContent = showT ? `Times are in the chart time zone: ${tzName}.` : '';
   openModal('#drawModal');
 }
-function submitDrawingDialog() {
+function submitDrawingDialog(mode) {
   if (!drawDlg) return closeModals();
   const { pane } = drawDlg; const dr = pane.drawings;
   const d = dr.list.find((x) => x.id === drawDlg.id); if (!d) return closeModals();
@@ -740,12 +743,26 @@ function submitDrawingDialog() {
   if (STYLED_TYPES.includes(d.type)) patch.style = $('#dwStyle').value;
   if (LABEL_TYPES.includes(d.type)) patch.priceLabel = $('#dwLabel').checked;
   if (d.type === 'rect') patch.mid = $('#dwMid').checked;
+  if (mode === 'default') {
+    const def = { color: col, width: patch.width };
+    for (const k of ['style', 'priceLabel', 'mid']) if (k in patch) def[k] = patch[k];
+    S.drawDefaults[d.type] = def; save();
+    toast(`Saved as the default for new ${(DRAW_NAMES[d.type] || 'drawing').toLowerCase()} drawings`, 2500);
+  }
   if (dr.sel !== d.id) dr.select(d.id);
   dr.updateSelected(patch);
   pane.renderDrawBar(dr.selected());
   closeModals();
 }
-$('#drawOk').addEventListener('click', submitDrawingDialog);
+$('#drawOk').addEventListener('click', () => submitDrawingDialog());
+$('#drawDef').addEventListener('click', () => submitDrawingDialog('default'));
+$('#drawReset').addEventListener('click', () => {
+  // fill the dialog with the saved default style (or the built-in one); applies on Save
+  if (!drawDlg) return;
+  const d = drawDlg.pane.drawings.list.find((x) => x.id === drawDlg.id); if (!d) return;
+  const def = { color: d.type === 'text' ? '#e0e3eb' : '#2962ff', width: 1, style: 'solid', priceLabel: hasPriceLabel({ type: d.type }), mid: false, ...(S.drawDefaults[d.type] || {}) };
+  $('#dwColor').value = def.color; $('#dwWidth').value = String(def.width); $('#dwStyle').value = def.style; $('#dwLabel').checked = !!def.priceLabel; $('#dwMid').checked = !!def.mid;
+});
 $('#drawForm').addEventListener('submit', (e) => { e.preventDefault(); submitDrawingDialog(); });
 
 // ===================== layout management =====================

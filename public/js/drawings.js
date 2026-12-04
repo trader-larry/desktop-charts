@@ -137,11 +137,13 @@ export class Drawings {
       if (this.tool === 'avwap') { const b = this.coords.barAt(pt.t); this.onSpecial('avwap', { anchor: b ? b.time : pt.t }); this.setTool(null); return; }
       if (tool.n === 1) {
         const d = { id: uid(), type: this.tool, pts: [pt], color: this.tool === 'text' ? '#e0e3eb' : '#2962ff', width: 1 };
+        this.styleNew?.(d);
         if (this.tool === 'text') { const txt = prompt('Text'); if (!txt) { this.setTool(null); return; } d.text = txt; }
         this.decorate?.(d); const b = this.snapshot(); this.list.push(d); this.setTool(null); this.select(d.id); this.commit(b);
         return;
       }
       this.creating = { d: { id: uid(), type: this.tool, pts: [pt, { ...pt }], color: this.tool === 'measure' ? '#2962ff' : '#2962ff', width: 1 }, phase: 'drag', start: pos };
+      this.styleNew?.(this.creating.d);
       this.redraw();
       return;
     }
