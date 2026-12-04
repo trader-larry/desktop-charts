@@ -223,7 +223,7 @@ export const INDICATORS = {
       { key: 'londonStart', label: 'London start (New York)', type: 'text', def: '3:00 AM' },
       { key: 'londonEnd', label: 'London end (New York)', type: 'text', def: '9:30 AM' },
       { key: 'londonColor', label: 'London color', type: 'color', def: '#2962ff' },
-      { key: 'ny', label: 'Show New York', type: 'bool', def: true },
+      { key: 'ny', label: 'Show New York', type: 'bool', def: false },
       { key: 'nyStart', label: 'New York start (New York)', type: 'text', def: '9:30 AM' },
       { key: 'nyEnd', label: 'New York end (New York)', type: 'text', def: '4:00 PM' },
       { key: 'nyColor', label: 'New York color', type: 'color', def: '#ff9800' },
