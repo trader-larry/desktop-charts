@@ -1,6 +1,6 @@
 import { createChart, createTextWatermark, CandlestickSeries, BarSeries, LineSeries, AreaSeries, CrosshairMode, LineStyle } from '/vendor/lightweight-charts.mjs';
 import { symbolKind, theme, ink } from './util.js';
-import { TIMEFRAMES, tfById, ICONS, hydrateIcons, $, $$, el, uid, fmtPrice, decimalsFor, fmtVol, TZ_CHOICES, fmtTick, fmtCrosshair, sessionKeyFn, parts } from './util.js';
+import { TIMEFRAMES, tfById, ICONS, hydrateIcons, $, $$, el, uid, fmtPrice, decimalsFor, fmtVol, TZ_CHOICES, fmtTick, fmtCrosshair, sessionKeyFn, parts, cleanPrints } from './util.js';
 import { TastyFeed, FreeFeed, DemoFeed } from './datafeed.js';
 import { INDICATORS, CATEGORIES, defaults } from './indicators.js';
 import { Drawings, DRAW_TOOLS, SPECIAL_TOOLS, DRAW_COLORS, STYLED_TYPES, LABEL_TYPES, hasPriceLabel, LINE_STYLES, LINE_WIDTHS, dashFor } from './drawings.js';
@@ -82,6 +82,7 @@ S.margins = { top: 8, bottom: 8, right: 12, ...(S.margins || {}) }; // chart pad
 S.alerts ||= []; S.alertLog ||= []; if (S.alertSound === undefined) S.alertSound = true; // price alerts
 S.views ||= {}; // remembered zoom/scroll per chart and timeframe: { 'paneId|tf': { back, ahead } } in bars from the last bar
 if (S.watermark === undefined) S.watermark = true;  // big faint symbol + description behind the candles
+if (S.cleanPrints === undefined) S.cleanPrints = true; // cut back lone late-print wicks on intraday charts
 if (S.shadeEth === undefined) S.shadeEth = true; // shade pre-market / after-hours bars on intraday stock charts
 // Several named watchlists; S.watchlist is always the one being shown.
 if (!S.watchlists || !Object.keys(S.watchlists).length) S.watchlists = { Watchlist: Array.isArray(S.watchlist) ? S.watchlist : [...DEFAULT_STATE.watchlist] };
@@ -350,11 +351,13 @@ class ChartPane {
     setTimeout(() => this.placePaneLegends(), 50);
   }
 
+  // hide stray late prints (lone wicks far from every bar around them) on intraday charts
+  cleanOn() { return S.cleanPrints && this.tf.sec < 86400; }
   onBars(arr, kind) {
     if (kind === 'nodata') { toast(`No ${this.tf.id} candles received for ${this.info.symbol} yet. If this persists, send a screenshot of the browser console (F12).`, 8000); return; }
     if (kind === 'reset') {
       const first = this.needFit; // stays true until the view is restored, so the default range is not remembered
-      this.bars = arr;
+      this.bars = this.cleanOn() ? cleanPrints(arr) : arr;
       this.shown = this.transform(this.bars);
       this.mainSeries.applyOptions({ priceFormat: this.priceFormat() });
       this.mainSeries.setData(this.shown.map((b) => this.asSeries(b)));
@@ -373,6 +376,10 @@ class ChartPane {
         else if (!last || b.time > last.time) { bars.push({ ...b }); changed.push(bars[bars.length - 1]); }
       }
       if (!changed.length) return;
+      if (this.cleanOn()) { // the newest bars only have neighbours on the left: re-check them on every tick
+        const k = Math.max(0, bars.length - changed.length - 1), fixed = cleanPrints(bars, k);
+        for (let i = k; i < bars.length; i++) if (fixed[i] !== bars[i]) Object.assign(bars[i], { high: fixed[i].high, low: fixed[i].low });
+      }
       if (this.cfg.chartType === 'ha') { this.shown = this.transform(bars); this.mainSeries.update(this.asSeries(this.shown[this.shown.length - 1])); }
       else for (const b of changed) this.mainSeries.update(this.asSeries(b));
       for (const h of this.handles.values()) try { h.update(bars, 'update', changed); } catch (e) { console.error(e); }
@@ -1689,12 +1696,13 @@ async function openSettings() {
   $('#cfgMsg').textContent = '';
   const st = await fetch('/api/status').then((r) => r.json()).catch(() => ({}));
   $('#connInfo').textContent = st.forcedDemo ? 'Started with --demo: using demo data.' : st.mode === 'live' ? `Connected (data level: ${st.level || 'api'}).` : st.configured ? `Credentials saved but connection failed: ${st.error || 'unknown error'}` : st.mode === 'free' ? 'Not connected. Using free delayed data from Yahoo Finance (futures about 10 minutes behind). Add a tastytrade login below for real-time data; it is optional.' : 'Not connected. Using demo data.';
-  $('#tzSelect').value = S.tz; $('#optRth').checked = S.rth; $('#optGrid').checked = S.grid; $('#optBg').value = chartBgColor(); $('#optThemeBg').checked = S.themeBg; $('#optTheme').value = S.theme; fillMargins(); $('#optShade').checked = S.shadeEth; $('#optWatermark').checked = S.watermark;
+  $('#tzSelect').value = S.tz; $('#optRth').checked = S.rth; $('#optGrid').checked = S.grid; $('#optBg').value = chartBgColor(); $('#optThemeBg').checked = S.themeBg; $('#optTheme').value = S.theme; fillMargins(); $('#optShade').checked = S.shadeEth; $('#optClean').checked = S.cleanPrints; $('#optWatermark').checked = S.watermark;
 }
 $('#settingsBtn').addEventListener('click', openSettings);
 $('#tzSelect').innerHTML = TZ_CHOICES.map(([v, n]) => `<option value="${v}">${n}</option>`).join('');
 $('#tzSelect').addEventListener('change', (e) => setTz(e.target.value));
 $('#optRth').addEventListener('change', (e) => setRth(e.target.checked));
+$('#optClean').addEventListener('change', (e) => { S.cleanPrints = e.target.checked; save(); for (const p of panes) p.subscribe(); });
 $('#optShade').addEventListener('change', (e) => { S.shadeEth = e.target.checked; save(); for (const p of panes) p.ethShade?.requestUpdate?.(); });
 $('#optWatermark').addEventListener('change', (e) => { S.watermark = e.target.checked; save(); for (const p of panes) p.updateWatermark(); });
 // ---- chart background and padding (Settings → Display) ----
