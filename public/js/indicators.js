@@ -312,7 +312,7 @@ export const INDICATORS = {
 
   spxlevels: {
     name: 'SPX Levels (XSP)', short: 'SPX Levels', cat: 'Technicals',
-    desc: "Today's pre-market SPX levels. Enter them as posted SPX prices; on an XSP chart they are divided by 10. 0 hides a level",
+    desc: "Today's pre-market SPX levels, drawn across the session (default 9:30 AM–4:00 PM New York). Enter them as posted SPX prices; on an XSP chart they are divided by 10. 0 hides a level",
     params: [
       { key: 'chartType', label: 'Chart (Auto: XSP divides by 10, anything else as posted)', type: 'select', options: ['Auto', 'XSP', 'SPX'], def: 'Auto' },
       { key: 'callTrigger', label: 'Call trigger', type: 'float', def: 0 },
@@ -325,6 +325,8 @@ export const INDICATORS = {
       { key: 'DT1', label: 'DT1', type: 'float', def: 0 },
       { key: 'DT2', label: 'DT2', type: 'float', def: 0 },
       { key: 'DT3', label: 'DT3', type: 'float', def: 0 },
+      { key: 'start', label: 'Lines start (New York)', type: 'text', def: '9:30 AM' },
+      { key: 'end', label: 'Lines end (New York)', type: 'text', def: '4:00 PM' },
       { key: 'upColor', label: 'UT color', type: 'color', def: '#26a69a' },
       { key: 'trigColor', label: 'Trigger color', type: 'color', def: '#ff9800' },
       { key: 'stopColor', label: 'Stop color', type: 'color', def: '#8a8d96' },
@@ -332,31 +334,35 @@ export const INDICATORS = {
     ],
     create(ctx, p) {
       const h = makeHandle(ctx);
+      const d = (key) => INDICATORS.spxlevels.params.find((x) => x.key === key).def;
       const xsp = p.chartType === 'XSP' || (p.chartType !== 'SPX' && /XSP/i.test(ctx.info?.symbol || ''));
       const div = xsp ? 10 : 1;
       const label = xsp ? 'SPX levels / 10 (XSP)' : 'SPX levels as posted';
-      const L = [
+      const startM = clockMinutes(p.start) ?? clockMinutes(d('start')), endM = clockMinutes(p.end) ?? clockMinutes(d('end'));
+      const levels = [
         ['UT3', 'UT3', p.upColor], ['UT2', 'UT2', p.upColor], ['UT1', 'UT1', p.upColor],
-        ['callTrigger', 'CT', p.trigColor, 2], ['callStop', 'CS', p.stopColor, 1, LineStyle.Dashed],
-        ['putStop', 'PS', p.stopColor, 1, LineStyle.Dashed], ['putTrigger', 'PT', p.trigColor, 2],
+        ['callTrigger', 'CT', p.trigColor, 2], ['callStop', 'CS', p.stopColor, 1, true],
+        ['putStop', 'PS', p.stopColor, 1, true], ['putTrigger', 'PT', p.trigColor, 2],
         ['DT1', 'DT1', p.dnColor], ['DT2', 'DT2', p.dnColor], ['DT3', 'DT3', p.dnColor],
-      ].filter(([k]) => +p[k] > 0).map(([k, title, color, width = 1, lineStyle = LineStyle.Solid]) => ({
-        price: Math.round((+p[k] / div) * 100) / 100,
-        s: h.add(LineSeries, lineOpts(color, width, { title, lineStyle })),
-      }));
-      let n = -1;
+      ].filter(([k]) => +p[k] > 0).map(([k, title, color, width = 1, dashed = false]) => {
+        const price = Math.round((+p[k] / div) * 100) / 100;
+        // price-axis tag with the level's name; the line itself is drawn by the primitive for the time window only
+        h.pline({ title, price, color, axisLabelColor: color, axisLabelTextColor: textOn(color) });
+        return { price, color, width, dashed };
+      });
+      const prim = h.prim(new LevelLines(ctx, levels));
       return {
-        update(bs, kind) {
-          // live ticks only matter when a new bar starts (the levels are flat)
-          if (kind === 'update' && bs.length === n) return;
-          n = bs.length;
-          if (!bs.length) return;
-          // "today" = the last session on the chart (on daily and longer charts, the last bar)
-          const from = ctx.tf.sec >= 86400 ? bs.length - 1 : sessions(bs, ctx.sessionKey).pop().from;
-          const today = bs.slice(from);
-          for (const l of L) l.s.setData(today.map((b) => ({ time: b.time, value: l.price })));
+        update(bs) {
+          if (!bs.length) { prim.win = null; prim.requestUpdate?.(); return; }
+          const last = bs[bs.length - 1].time;
+          if (ctx.tf.sec >= 86400) { prim.win = [last, last]; prim.requestUpdate?.(); return; }
+          // the window on the New York date of the newest bar; it may run past the last bar (into the future)
+          const day0 = last - (last % 60) - etClock(last).m * 60;
+          const t0 = day0 + startM * 60, t1 = day0 + (endM > startM ? endM : endM + 1440) * 60;
+          prim.win = [t0, t1];
+          prim.requestUpdate?.();
         },
-        legend() { return [{ v: label, c: '#8a8d96' }]; },
+        legend() { return [{ v: `${label} · ${fmtClock(startM)}–${fmtClock(endM)}`, c: '#8a8d96' }]; },
         destroy: h.destroy,
       };
     },
@@ -693,6 +699,45 @@ class SessionShade {
           c.fillText(label, left + 6, ty + 1);
         }
       }
+    });
+  }
+}
+// ---------- SPX levels ----------
+// Horizontal level lines between two times (win = [t0, t1] in unix seconds). The times can lie after the
+// last bar: the x position is extrapolated, so the lines run ahead of price to the end of the session.
+class LevelLines {
+  constructor(ctx, levels) {
+    this.ctx = ctx; this.levels = levels; this.win = null;
+    this._views = [{ zOrder: () => 'normal', renderer: () => this }];
+  }
+  attached({ requestUpdate }) { this.requestUpdate = requestUpdate; }
+  detached() { this.requestUpdate = null; }
+  paneViews() { return this._views; }
+  updateAllViews() {}
+  // keep the levels in the price scale's auto-fit while their window is on screen
+  autoscaleInfo(from, to) {
+    if (!this.win || !this.levels.length) return null;
+    const c = this.ctx.coords, a = c.timeToLogical(this.win[0]), b = c.timeToLogical(this.win[1]);
+    if (b < from - 1 || a > to + 1) return null;
+    const ps = this.levels.map((l) => l.price);
+    return { priceRange: { minValue: Math.min(...ps), maxValue: Math.max(...ps) } };
+  }
+  draw(target) {
+    if (!this.win || !this.levels.length) return;
+    const ts = this.ctx.chart.timeScale(), s = this.ctx.main, c = this.ctx.coords;
+    const half = (ts.options().barSpacing || 6) / 2;
+    const xa = ts.logicalToCoordinate(c.timeToLogical(this.win[0])), xb = ts.logicalToCoordinate(c.timeToLogical(this.win[1]));
+    if (xa == null || xb == null) return;
+    const x0 = Math.round(xa - (this.win[0] === this.win[1] ? half : 0)), x1 = Math.round(xb + (this.win[0] === this.win[1] ? half : 0));
+    target.useMediaCoordinateSpace(({ context: g, mediaSize: sz }) => {
+      if (x1 < 0 || x0 > sz.width) return;
+      for (const l of this.levels) {
+        const y = s.priceToCoordinate(l.price); if (y == null) continue;
+        const yy = l.width % 2 ? Math.round(y) + 0.5 : Math.round(y);
+        g.strokeStyle = ink(l.color); g.lineWidth = l.width; g.setLineDash(l.dashed ? [4, 3] : []);
+        g.beginPath(); g.moveTo(Math.max(0, x0), yy); g.lineTo(Math.min(sz.width, x1), yy); g.stroke();
+      }
+      g.setLineDash([]);
     });
   }
 }
