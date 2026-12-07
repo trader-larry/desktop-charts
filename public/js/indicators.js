@@ -416,6 +416,7 @@ export const INDICATORS = {
         const price = last.close;
         for (const q of pts) { const m = price * q.iv * Math.sqrt(q.days / 365) * sdMult; q.up = price + m; q.dn = price - m; q.move = m; }
         prim.anchor = { t: last.time, price, now }; prim.pts = pts; prim.v = v; prim.sd = sdMult;
+        prim.allDays = ctx.info?.kind === 'crypto'; prim.bpd = barsPerDay(bars, ctx);
         // next earnings report: before the open -> 9:30 AM, after the close -> 4:00 PM, unknown -> 4:00 PM
         const er = p.earnings !== false && p.ivSource !== 'Manual IV' ? vol?.earnings : null;
         prim.earn = er ? { ...er, t: nyCloseTime(er.date) - (er.when === 'BTO' ? 390 * 60 : 0) } : null;
@@ -885,37 +886,68 @@ function barsHv(bs, ctx) {
   const m = r.reduce((a, b) => a + b, 0) / r.length;
   return Math.sqrt(r.reduce((a, b) => a + (b - m) ** 2, 0) / (r.length - 1)) * Math.sqrt(perYear);
 }
+// Bars per trading day on this chart: from the last few complete sessions on intraday charts.
+function barsPerDay(bs, ctx) {
+  const sec = ctx.tf.sec;
+  if (sec >= 86400) return 86400 / sec * (ctx.info?.kind === 'crypto' ? 1 : sec >= 604800 ? 7 / 5 : 1);
+  const lens = sessions(bs, ctx.sessionKey).slice(-7, -1).map((x) => x.to - x.from + 1).sort((a, b) => a - b);
+  return lens.length ? lens[Math.floor(lens.length / 2)] : Math.round(23400 / sec);
+}
+// Trading days from `from` to `to` (unix seconds): weekdays, each counted from 9:30 AM to 4:00 PM
+// New York, so an expiration at 4:00 PM ends a whole day. Crypto counts every calendar day.
+export function tradingDays(from, to, allDays) {
+  if (!(to > from)) return 0;
+  if (allDays) return (to - from) / 86400;
+  const OPEN = 570, LEN = 390;
+  const pos = (t) => { const c = etClock(t), w = new Date(c.d + 'T12:00:00Z').getUTCDay(); return { d: c.d, wd: w > 0 && w < 6, f: Math.max(0, Math.min(1, (c.m - OPEN) / LEN)) }; };
+  const A = pos(from), B = pos(to);
+  if (A.d === B.d) return A.wd ? Math.max(0, B.f - A.f) : 0;
+  let n = A.wd ? 1 - A.f : 0;
+  const end = Date.parse(B.d + 'T12:00:00Z');
+  for (let day = Date.parse(A.d + 'T12:00:00Z') + 864e5; day < end; day += 864e5) { const w = new Date(day).getUTCDay(); if (w > 0 && w < 6) n++; }
+  return n + (B.wd ? B.f : 0);
+}
 class ExpectedMoveCone {
   constructor(ctx, p) {
-    this.ctx = ctx; this.p = p; this.pts = []; this.anchor = null; this.sd = 1;
+    this.ctx = ctx; this.p = p; this.pts = []; this.anchor = null; this.sd = 1; this.bpd = 1; this.allDays = false;
     this._views = [{ zOrder: () => 'normal', renderer: () => this }];
   }
   attached({ requestUpdate }) { this.requestUpdate = requestUpdate; }
   detached() { this.requestUpdate = null; }
   paneViews() { return this._views; }
   updateAllViews() {}
-  // the bound at time t: price ± price × IV(t) × √(days/365) × std dev, IV(t) interpolated between the points
-  boundAt(t) {
-    const a = this.anchor, days = (t - a.now) / 86400;
-    if (days <= 0) return 0;
-    const terms = this.pts.map((q) => ({ days: q.days, iv: q.iv }));
-    return a.price * ivAt(terms, days) * Math.sqrt(days / 365) * this.sd;
-  }
   draw(target) {
     const a = this.anchor, pts = this.pts; if (!a || !pts.length) return;
     const ts = this.ctx.chart.timeScale(), s = this.ctx.main, c = this.ctx.coords, p = this.p;
     // logicalToCoordinate only takes whole bars: place times between bars by the bar spacing
     const spacing = ts.options().barSpacing || 6;
-    const X = (t) => { const l = c.timeToLogical(t), f = Math.floor(l), x = ts.logicalToCoordinate(f); return x == null ? null : x + (l - f) * spacing; };
-    const x0 = X(a.t), yp = s.priceToCoordinate(a.price);
+    const xl = (l) => { const f = Math.floor(l), x = ts.logicalToCoordinate(f); return x == null ? null : x + (l - f) * spacing; };
+    // Future times are placed by trading days, not clock time: the range starts at the last bar
+    // (even over a weekend) and each trading day takes as many bars as a recent session had, so
+    // nights and weekends don't stretch it out to the right on intraday charts.
+    const lastL = c.timeToLogical(a.t);
+    const X = (t) => xl(lastL + tradingDays(a.now, t, this.allDays) * this.bpd);
+    const x0 = xl(lastL), yp = s.priceToCoordinate(a.price);
     if (x0 == null || yp == null) return;
-    const lastT = pts[pts.length - 1].t;
-    // sample the curve: denser near the start, where √t bends most
-    const N = 160, up = [[x0, yp]], dn = [[x0, yp]];
-    const t0 = Math.max(a.t, a.now);
+    // The range is spread over trading time: total variance (move²) grows linearly in trading days
+    // between the expirations, so it bends like √t and doesn't jump over nights and weekends.
+    const U = []; let prevU = 0;
+    for (const q of pts) { prevU = Math.max(prevU + 1e-3, tradingDays(a.now, q.t, this.allDays)); U.push(prevU); }
+    const moveAt = (u) => {
+      if (u <= 0) return 0;
+      let u0 = 0, w0 = 0;
+      for (let i = 0; i < pts.length; i++) {
+        const w1 = pts[i].move ** 2;
+        if (u <= U[i] || i === pts.length - 1) return Math.sqrt(Math.max(0, w0 + (w1 - w0) * Math.min(1, (u - u0) / (U[i] - u0))));
+        u0 = U[i]; w0 = w1;
+      }
+      return 0;
+    };
+    const Xu = (u) => xl(lastL + u * this.bpd);
+    const N = 160, up = [[x0, yp]], dn = [[x0, yp]], Ue = U[U.length - 1];
     for (let k = 1; k <= N; k++) {
-      const t = t0 + (lastT - t0) * (k / N) ** 2, m = this.boundAt(t);
-      const x = X(t), yu = s.priceToCoordinate(a.price + m), yd = s.priceToCoordinate(a.price - m);
+      const u = Ue * (k / N) ** 2, m = moveAt(u);
+      const x = Xu(u), yu = s.priceToCoordinate(a.price + m), yd = s.priceToCoordinate(a.price - m);
       if (x == null || yu == null || yd == null) continue;
       up.push([x, yu]); dn.push([x, yd]);
     }
@@ -952,7 +984,7 @@ class ExpectedMoveCone {
       // upcoming earnings inside the range: dashed line between the bounds and an "E" badge
       const e = this.earn;
       if (e?.inside) {
-        const x = X(e.t), m = this.boundAt(e.t);
+        const ue = tradingDays(a.now, e.t, this.allDays), x = Xu(ue), m = moveAt(ue);
         const yu = s.priceToCoordinate(a.price + m), yd = s.priceToCoordinate(a.price - m);
         if (x != null && yu != null && yd != null && x > -10 && x < sz.width + 10) {
           const col = theme.light ? darken(EARN_COLOR) : EARN_COLOR, xx = Math.round(x) + 0.5;
