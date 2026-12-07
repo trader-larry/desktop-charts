@@ -416,7 +416,7 @@ export const INDICATORS = {
         const price = last.close;
         for (const q of pts) { const m = price * q.iv * Math.sqrt(q.days / 365) * sdMult; q.up = price + m; q.dn = price - m; q.move = m; }
         prim.anchor = { t: last.time, price, now }; prim.pts = pts; prim.v = v; prim.sd = sdMult;
-        prim.allDays = ctx.info?.kind === 'crypto'; prim.bpd = barsPerDay(bars, ctx);
+        prim.allDays = ctx.info?.kind === 'crypto';
         // next earnings report: before the open -> 9:30 AM, after the close -> 4:00 PM, unknown -> 4:00 PM
         const er = p.earnings !== false && p.ivSource !== 'Manual IV' ? vol?.earnings : null;
         prim.earn = er ? { ...er, t: nyCloseTime(er.date) - (er.when === 'BTO' ? 390 * 60 : 0) } : null;
@@ -886,13 +886,6 @@ function barsHv(bs, ctx) {
   const m = r.reduce((a, b) => a + b, 0) / r.length;
   return Math.sqrt(r.reduce((a, b) => a + (b - m) ** 2, 0) / (r.length - 1)) * Math.sqrt(perYear);
 }
-// Bars per trading day on this chart: from the last few complete sessions on intraday charts.
-function barsPerDay(bs, ctx) {
-  const sec = ctx.tf.sec;
-  if (sec >= 86400) return 86400 / sec * (ctx.info?.kind === 'crypto' ? 1 : sec >= 604800 ? 7 / 5 : 1);
-  const lens = sessions(bs, ctx.sessionKey).slice(-7, -1).map((x) => x.to - x.from + 1).sort((a, b) => a - b);
-  return lens.length ? lens[Math.floor(lens.length / 2)] : Math.round(23400 / sec);
-}
 // Trading days from `from` to `to` (unix seconds): weekdays, each counted from 9:30 AM to 4:00 PM
 // New York, so an expiration at 4:00 PM ends a whole day. Crypto counts every calendar day.
 export function tradingDays(from, to, allDays) {
@@ -909,7 +902,7 @@ export function tradingDays(from, to, allDays) {
 }
 class ExpectedMoveCone {
   constructor(ctx, p) {
-    this.ctx = ctx; this.p = p; this.pts = []; this.anchor = null; this.sd = 1; this.bpd = 1; this.allDays = false;
+    this.ctx = ctx; this.p = p; this.pts = []; this.anchor = null; this.sd = 1; this.allDays = false;
     this._views = [{ zOrder: () => 'normal', renderer: () => this }];
   }
   attached({ requestUpdate }) { this.requestUpdate = requestUpdate; }
@@ -922,11 +915,9 @@ class ExpectedMoveCone {
     // logicalToCoordinate only takes whole bars: place times between bars by the bar spacing
     const spacing = ts.options().barSpacing || 6;
     const xl = (l) => { const f = Math.floor(l), x = ts.logicalToCoordinate(f); return x == null ? null : x + (l - f) * spacing; };
-    // Future times are placed by trading days, not clock time: the range starts at the last bar
-    // (even over a weekend) and each trading day takes as many bars as a recent session had, so
-    // nights and weekends don't stretch it out to the right on intraday charts.
+    // The range starts at the last bar (even over a weekend). Each expiration sits at its date on the
+    // chart's future time axis; in between, x follows trading time.
     const lastL = c.timeToLogical(a.t);
-    const X = (t) => xl(lastL + tradingDays(a.now, t, this.allDays) * this.bpd);
     const x0 = xl(lastL), yp = s.priceToCoordinate(a.price);
     if (x0 == null || yp == null) return;
     // The range is spread over trading time: total variance (move²) grows linearly in trading days
@@ -943,7 +934,16 @@ class ExpectedMoveCone {
       }
       return 0;
     };
-    const Xu = (u) => xl(lastL + u * this.bpd);
+    const L = pts.map((q) => c.timeToLogical(q.t));
+    const Xu = (u) => { // trading days -> x, linear between (0, last bar) and each expiration
+      let u0 = 0, l0 = lastL;
+      for (let i = 0; i < pts.length; i++) {
+        if (u <= U[i] || i === pts.length - 1) return xl(l0 + (L[i] - l0) * (u - u0) / (U[i] - u0));
+        u0 = U[i]; l0 = L[i];
+      }
+      return null;
+    };
+    const X = (t) => xl(c.timeToLogical(t));
     const N = 160, up = [[x0, yp]], dn = [[x0, yp]], Ue = U[U.length - 1];
     for (let k = 1; k <= N; k++) {
       const u = Ue * (k / N) ** 2, m = moveAt(u);
