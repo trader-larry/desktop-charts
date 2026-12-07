@@ -1,6 +1,6 @@
 import { createChart, createTextWatermark, CandlestickSeries, BarSeries, LineSeries, AreaSeries, CrosshairMode, LineStyle } from '/vendor/lightweight-charts.mjs';
 import { symbolKind, theme, ink } from './util.js';
-import { TIMEFRAMES, tfById, ICONS, hydrateIcons, $, $$, el, uid, fmtPrice, decimalsFor, fmtVol, TZ_CHOICES, fmtTick, fmtCrosshair, sessionKeyFn, parts, cleanPrints } from './util.js';
+import { TIMEFRAMES, tfById, ICONS, hydrateIcons, $, $$, el, uid, fmtPrice, decimalsFor, fmtVol, TZ_CHOICES, fmtTick, fmtCrosshair, sessionKeyFn, parts, cleanPrints, futureTimes } from './util.js';
 import { TastyFeed, FreeFeed, DemoFeed } from './datafeed.js';
 import { INDICATORS, CATEGORIES, defaults } from './indicators.js';
 import { Drawings, DRAW_TOOLS, SPECIAL_TOOLS, DRAW_COLORS, STYLED_TYPES, LABEL_TYPES, hasPriceLabel, LINE_STYLES, LINE_WIDTHS, dashFor } from './drawings.js';
@@ -229,13 +229,26 @@ class ChartPane {
       localization: { timeFormatter: (t) => fmtCrosshair(t, S.tz, self.tf.sec) },
     });
 
+    // Empty (whitespace) points after the last bar, so the time axis shows future dates too.
+    this.future = [];
+    this.futureSeries = this.chart.addSeries(LineSeries, { color: 'rgba(0,0,0,0)', priceScaleId: 'future', lastValueVisible: false, priceLineVisible: false, crosshairMarkerVisible: false });
+    this.chart.priceScale('future').applyOptions({ visible: false });
+
     // time <-> coordinate helpers that also work left/right of the loaded data
     const coords = this.coords = {
       width: () => self.chart.timeScale().width(),
       timeToLogical(t) {
         const bars = self.bars, sec = self.tf.sec; const n = bars.length; if (!n) return 0;
         if (t <= bars[0].time) return (t - bars[0].time) / sec;
-        if (t >= bars[n - 1].time) return n - 1 + (t - bars[n - 1].time) / sec;
+        if (t >= bars[n - 1].time) {
+          // after the last bar: the future time-axis points (see futureTimes), then one bar per timeframe
+          const fu = self.future || [], m = fu.length;
+          if (!m || t >= fu[m - 1]) return n - 1 + m + (t - (m ? fu[m - 1] : bars[n - 1].time)) / sec;
+          let lo = -1, hi = m - 1; // fu[-1] stands for the last bar
+          while (hi - lo > 1) { const k = (lo + hi) >> 1; if (fu[k] <= t) lo = k; else hi = k; }
+          const ta = lo < 0 ? bars[n - 1].time : fu[lo];
+          return n + lo + (t - ta) / (fu[hi] - ta);
+        }
         let lo = 0, hi = n - 1;
         while (hi - lo > 1) { const m = (lo + hi) >> 1; if (bars[m].time <= t) lo = m; else hi = m; }
         return lo + (t - bars[lo].time) / (bars[hi].time - bars[lo].time);
@@ -243,7 +256,12 @@ class ChartPane {
       logicalToTime(l) {
         const bars = self.bars, sec = self.tf.sec; const n = bars.length; if (!n) return 0;
         if (l <= 0) return bars[0].time + Math.round(l) * sec;
-        if (l >= n - 1) return bars[n - 1].time + Math.round(l - (n - 1)) * sec;
+        if (l >= n - 1) {
+          const fu = self.future || [], k = Math.round(l - n);
+          if (k < 0) return bars[n - 1].time;
+          if (k < fu.length) return fu[k];
+          return (fu.length ? fu[fu.length - 1] : bars[n - 1].time) + (k - fu.length + 1) * sec;
+        }
         const i = Math.floor(l), f = l - i; return Math.round(bars[i].time + f * (bars[i + 1].time - bars[i].time));
       },
       timeToX(t) { return self.chart.timeScale().logicalToCoordinate(coords.timeToLogical(t)); },
@@ -365,6 +383,7 @@ class ChartPane {
       this.shown = this.transform(this.bars);
       this.mainSeries.applyOptions({ priceFormat: this.priceFormat() });
       this.mainSeries.setData(this.shown.map((b) => this.asSeries(b)));
+      this.updateFuture();
       for (const h of this.handles.values()) try { h.update(this.bars, 'reset'); } catch (e) { console.error(e); }
       if (first) {
         this.resetView(true); this.needFit = false;
@@ -373,7 +392,7 @@ class ChartPane {
       }
       this.drawings.redraw();
     } else {
-      const bars = this.bars; const changed = [];
+      const bars = this.bars; const changed = []; const before = bars.length;
       const clean = this.cleanOn(), raw = (this.raw ||= []);
       for (const b of arr) {
         const last = bars[bars.length - 1];
@@ -396,6 +415,7 @@ class ChartPane {
         if (older) { // an earlier bar changed: redraw everything, like a reset
           this.shown = this.transform(bars);
           this.mainSeries.setData(this.shown.map((b) => this.asSeries(b)));
+          if (bars.length !== before) this.updateFuture();
           for (const h of this.handles.values()) try { h.update(bars, 'reset'); } catch (e) { console.error(e); }
           this.updateLegendMain(undefined);
           if (this === active) renderDetail();
@@ -404,6 +424,7 @@ class ChartPane {
       }
       if (this.cfg.chartType === 'ha') { this.shown = this.transform(bars); this.mainSeries.update(this.asSeries(this.shown[this.shown.length - 1])); }
       else for (const b of changed) this.mainSeries.update(this.asSeries(b));
+      if (bars.length !== before) this.updateFuture(); // a new bar: the future points start after it
       for (const h of this.handles.values()) try { h.update(bars, 'update', changed); } catch (e) { console.error(e); }
     }
     this.updateLegendMain(undefined);
@@ -489,9 +510,16 @@ class ChartPane {
     this.chart.priceScale('right').applyOptions({ autoScale: true });
   }
 
+  // future dates on the time axis (whitespace after the last bar)
+  updateFuture() {
+    this.future = this.bars.length ? futureTimes(this.bars, this.tf.sec, this.info.kind) : [];
+    try { this.futureSeries.setData(this.future.map((time) => ({ time }))); } catch (e) { console.error(e); }
+  }
+
   subscribe() {
     if (this.unsub) this.unsub();
     this.bars = []; this.needFit = true;
+    this.updateFuture();
     this.rebuildAll();
     this.unsub = feed.subscribeChart(this.info, this.tf, { rth: S.rth }, (arr, kind) => { if (kind === 'reset' && this === active) hideToast(); this.onBars(arr, kind); });
   }

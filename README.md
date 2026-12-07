@@ -115,6 +115,7 @@ Symbols: stocks/ETFs as usual (`AAPL`, `SPY`), futures with a slash for the fron
 |---|---|
 | Change symbol | Click the symbol at top left, or just start typing on the chart |
 | Timeframes | 1m 2m 5m 15m 30m 1h D W in the top bar |
+| Future dates | The time axis keeps showing dates and times to the right of the last bar when you scroll or zoom out, following the symbol's own trading hours (no nights or weekends for stocks, the overnight session for futures; holidays aren't known). Drawings and the Expected Move range placed in the future line up with those dates |
 | Multi-chart layouts | Layout button (grid icon, top right): 1, 2, 3, 4, 6, 8, 12 (6 × 2) or 24 (12 × 2) charts. Each chart has its own symbol, timeframe, chart type and indicators. Click a chart to make it active (blue outline); the top bar, drawing tools and watchlist act on the active chart. Click a chart's title to change its symbol. Tab / Shift+Tab cycles charts, Alt+Enter (or the arrows icon in a chart's legend) maximizes one chart and restores the layout |
 | Sync in layout | In the layout menu: Symbol, Interval, Crosshair (on by default) and Date range. Drawings stay on the chart they were drawn on; horizontal lines and rays show on every chart of that symbol. Select a drawing and use the "This chart / All charts" button to switch |
 | Indicators | **Indicators** button or `/`. Star the ones you use for the Favorites list. Hover a legend row to hide, edit or remove it |

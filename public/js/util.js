@@ -189,3 +189,30 @@ export function cleanPrints(bars, from = 0) {
   }
   return out;
 }
+
+// ---------- future time-axis points ----------
+// Bar times after the last bar, following the chart's own trading pattern, so the time axis keeps
+// showing dates to the right of the last bar (as whitespace). Intraday: only the New York weekday +
+// time-of-day slots that had bars in the last two weeks (skips nights and weekends the symbol doesn't
+// trade). Daily: weekdays (every day for crypto). Weekly: every 7 days. Holidays aren't known.
+export function futureTimes(bars, tfSec, kind, count = 1000) {
+  const n = bars.length; if (!n) return [];
+  const last = bars[n - 1].time, out = [];
+  const crypto = kind === 'crypto';
+  if (tfSec >= 86400) {
+    const step = tfSec >= 604800 ? 7 * 86400 : 86400;
+    for (let t = last + step; out.length < count; t += step) {
+      const w = new Date(t * 1000).getUTCDay();
+      if (step === 86400 && !crypto && (w === 0 || w === 6)) continue;
+      out.push(t);
+    }
+    return out;
+  }
+  if (crypto) { for (let k = 1; k <= count; k++) out.push(last + k * tfSec); return out; }
+  const slot = (t) => { const p = parts(t, 'America/New_York'); return new Date(Date.UTC(+p.year, +p.month - 1, +p.day)).getUTCDay() * 1440 + +p.hour * 60 + +p.minute; };
+  const slots = new Set();
+  for (let i = n - 1; i >= 0 && bars[i].time > last - 14 * 86400; i--) slots.add(slot(bars[i].time));
+  if (slots.size < 3) { for (let k = 1; k <= count; k++) out.push(last + k * tfSec); return out; }
+  for (let t = last + tfSec, guard = 0; out.length < count && guard < 200000; t += tfSec, guard++) if (slots.has(slot(t))) out.push(t);
+  return out;
+}
