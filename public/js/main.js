@@ -1,6 +1,6 @@
-import { createChart, createTextWatermark, CandlestickSeries, BarSeries, LineSeries, AreaSeries, CrosshairMode, LineStyle } from '/vendor/lightweight-charts.mjs';
+import { createChartEx, defaultHorzScaleBehavior, createTextWatermark, CandlestickSeries, BarSeries, LineSeries, AreaSeries, CrosshairMode, LineStyle } from '/vendor/lightweight-charts.mjs';
 import { symbolKind, theme, ink } from './util.js';
-import { TIMEFRAMES, tfById, ICONS, hydrateIcons, $, $$, el, uid, fmtPrice, decimalsFor, fmtVol, TZ_CHOICES, fmtTick, fmtCrosshair, sessionKeyFn, parts, cleanPrints, futureTimes } from './util.js';
+import { TIMEFRAMES, tfById, ICONS, hydrateIcons, $, $$, el, uid, fmtPrice, decimalsFor, fmtVol, TZ_CHOICES, fmtTick, fmtCrosshair, sessionKeyFn, parts, cleanPrints, futureTimes, fillTickWeights } from './util.js';
 import { TastyFeed, FreeFeed, DemoFeed } from './datafeed.js';
 import { INDICATORS, CATEGORIES, defaults } from './indicators.js';
 import { Drawings, DRAW_TOOLS, SPECIAL_TOOLS, DRAW_COLORS, STYLED_TYPES, LABEL_TYPES, hasPriceLabel, LINE_STYLES, LINE_WIDTHS, dashFor } from './drawings.js';
@@ -194,6 +194,18 @@ class AlertMarks {
 }
 
 // ===================== one chart =====================
+
+// Time scale that puts day / month / year (and hour) boundaries in the chart's time zone (see util.js).
+const HorzBase = defaultHorzScaleBehavior();
+class TzHorzScale extends HorzBase {
+  constructor(getTz) { super(); this.getTz = getTz; }
+  fillWeightsForPoints(pts, start) {
+    const tz = this.getTz();
+    if (!tz || tz === 'UTC') return super.fillWeightsForPoints(pts, start);
+    fillTickWeights(pts, start, tz, (t) => this.key(t));
+  }
+}
+
 class ChartPane {
   constructor(cfg) {
     this.cfg = cfg;
@@ -217,7 +229,7 @@ class ChartPane {
     this.root.addEventListener('contextmenu', (e) => this.chartMenu(e));
 
     const self = this;
-    this.chart = createChart(this.host, {
+    this.chart = createChartEx(this.host, new TzHorzScale(() => (self.tf?.sec >= 86400 ? null : S.tz)), {
       autoSize: true,
       layout: { background: { type: 'solid', color: chartBgColor() }, textColor: CHART_COLORS.text, fontSize: 12, fontFamily: getComputedStyle(document.body).fontFamily,
         panes: { separatorColor: CHART_COLORS.sep, separatorHoverColor: '#2962ff33', enableResize: true }, attributionLogo: false }, // credit is in the status bar instead
@@ -225,7 +237,7 @@ class ChartPane {
       crosshair: { mode: CrosshairMode.Normal, vertLine: { color: CHART_COLORS.cross, style: LineStyle.Dashed, labelBackgroundColor: CHART_COLORS.crossLabel }, horzLine: { color: CHART_COLORS.cross, style: LineStyle.Dashed, labelBackgroundColor: CHART_COLORS.crossLabel } },
       rightPriceScale: { borderColor: CHART_COLORS.border, scaleMargins: { top: S.margins.top / 100, bottom: S.margins.bottom / 100 } },
       timeScale: { borderColor: CHART_COLORS.border, rightOffset: S.margins.right, barSpacing: 7, timeVisible: true, secondsVisible: false,
-        tickMarkFormatter: (t, type) => fmtTick(t, type, S.tz) },
+        tickMarkFormatter: (t, type) => fmtTick(t, type, S.tz, self.tf?.sec >= 86400) },
       localization: { timeFormatter: (t) => fmtCrosshair(t, S.tz, self.tf.sec) },
     });
 
@@ -1831,7 +1843,8 @@ $('#cfgClear').addEventListener('click', async () => {
 });
 function setTz(v) {
   S.tz = v; save();
-  for (const p of panes) { p.chart.applyOptions({}); p.chart.timeScale().applyOptions({ tickMarkFormatter: (t, type) => fmtTick(t, type, S.tz) }); p.renderLegend(); }
+  // reload: the time axis works out where days and hours start in the time zone when data arrives
+  for (const p of panes) { p.renderLegend(); if (p.tf.sec < 86400) p.subscribe(); }
   renderStatus();
 }
 function setRth(v) { S.rth = v; save(); renderStatus(); for (const p of panes) p.subscribe(); }

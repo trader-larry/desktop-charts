@@ -111,8 +111,10 @@ export function parts(sec, tz) {
   return o;
 }
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-export function fmtTick(sec, type, tz) {
-  const p = parts(sec, tz);
+// Daily and weekly bars carry the trading date in UTC (noon, or midnight, depending on the data source),
+// so they are labelled in UTC: in New York a midnight-UTC bar would show the day (month, year) before.
+export function fmtTick(sec, type, tz, daily = false) {
+  const p = parts(sec, daily ? 'UTC' : tz);
   switch (type) {
     case 0: return p.year;
     case 1: return MONTHS[+p.month - 1];
@@ -121,7 +123,7 @@ export function fmtTick(sec, type, tz) {
   }
 }
 export function fmtCrosshair(sec, tz, tfSec) {
-  const p = parts(sec, tz);
+  const p = parts(sec, tfSec >= 86400 ? 'UTC' : tz);
   const d = `${p.weekday} ${+p.day} ${MONTHS[+p.month - 1]} '${p.year.slice(2)}`;
   return tfSec >= 86400 ? d : `${d}  ${p.hour}:${p.minute}`;
 }
@@ -209,10 +211,53 @@ export function futureTimes(bars, tfSec, kind, count = 1000) {
     return out;
   }
   if (crypto) { for (let k = 1; k <= count; k++) out.push(last + k * tfSec); return out; }
-  const slot = (t) => { const p = parts(t, 'America/New_York'); return new Date(Date.UTC(+p.year, +p.month - 1, +p.day)).getUTCDay() * 1440 + +p.hour * 60 + +p.minute; };
+  // slots are 30-minute blocks (or one bar, if longer), so sparse extended-hours prints still give whole blocks
+  const blk = Math.max(30, tfSec / 60);
+  const slot = (t) => { const p = parts(t, 'America/New_York'); return new Date(Date.UTC(+p.year, +p.month - 1, +p.day)).getUTCDay() * 1440 + Math.floor((+p.hour * 60 + +p.minute) / blk) * blk; };
   const slots = new Set();
   for (let i = n - 1; i >= 0 && bars[i].time > last - 14 * 86400; i--) slots.add(slot(bars[i].time));
   if (slots.size < 3) { for (let k = 1; k <= count; k++) out.push(last + k * tfSec); return out; }
   for (let t = last + tfSec, guard = 0; out.length < count && guard < 200000; t += tfSec, guard++) if (slots.has(slot(t))) out.push(t);
   return out;
+}
+
+// ---------- time-axis tick weights in the chart's time zone ----------
+// Lightweight Charts decides where a new day / month / year (or hour) starts in UTC, so in New York the
+// "4" for a day was drawn at 7 PM the evening before, at the end of that day. This does the same in
+// the chosen time zone, on the clock time there. Daily charts keep UTC (see fmtTick).
+const offCache = new Map();
+function wallMs(sec, tz) {
+  const key = tz + ':' + Math.floor(sec / 1800);
+  let off = offCache.get(key);
+  if (off == null) {
+    const p = parts(sec, tz);
+    off = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute) / 1000 - (sec - (sec % 60));
+    if (offCache.size > 20000) offCache.clear();
+    offCache.set(key, off);
+  }
+  return (sec + off) * 1000;
+}
+const TICK_UNITS = [[1e3, 10], [6e4, 20], [3e5, 21], [18e5, 22], [36e5, 30], [108e5, 31], [216e5, 32], [432e5, 33]];
+function tickWeight(a, b) { // a: this point, b: the one before (Dates on wall-clock time)
+  if (a.getUTCFullYear() !== b.getUTCFullYear()) return 70;
+  if (a.getUTCMonth() !== b.getUTCMonth()) return 60;
+  if (a.getUTCDate() !== b.getUTCDate()) return 50;
+  for (let i = TICK_UNITS.length - 1; i >= 0; i--) if (Math.floor(b.getTime() / TICK_UNITS[i][0]) !== Math.floor(a.getTime() / TICK_UNITS[i][0])) return TICK_UNITS[i][1];
+  return 0;
+}
+// pts: the time scale's points ({ time, timeWeight }); key(time) -> unix seconds
+export function fillTickWeights(pts, start, tz, key) {
+  if (!pts.length) return;
+  const at = (i) => new Date(wallMs(key(pts[i].time), tz));
+  let prev = start > 0 ? at(start - 1) : null, step = 0;
+  for (let i = start; i < pts.length; i++) {
+    const cur = at(i);
+    if (prev) pts[i].timeWeight = tickWeight(cur, prev);
+    if (i > start) step += key(pts[i].time) - key(pts[i - 1].time);
+    prev = cur;
+  }
+  if (start === 0 && pts.length > 1) {
+    const t0 = key(pts[0].time), avg = Math.ceil(step / (pts.length - 1));
+    pts[0].timeWeight = tickWeight(new Date(wallMs(t0, tz)), new Date(wallMs(t0 - avg, tz)));
+  }
 }
