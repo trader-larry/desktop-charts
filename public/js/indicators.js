@@ -101,6 +101,9 @@ function makeHandle(ctx) {
 const SRC = { key: 'source', label: 'Source', type: 'select', options: ['close', 'open', 'high', 'low', 'hl2', 'hlc3', 'ohlc4'], def: 'close' };
 const COLORS = { blue: '#2962ff', orange: '#ff9800', purple: '#ab47bc', teal: '#26a69a', red: '#ef5350', white: '#e0e3eb', yellow: '#f0b90b' };
 
+// Expected Move horizons, in calendar days
+const EM_HORIZON = { Nearest: Infinity, '1 week': 7, '2 weeks': 14, '1 month': 31, '2 months': 62, '3 months': 93, '6 months': 183, '9 months': 274, '1 year': 366, All: Infinity };
+
 export const INDICATORS = {
   volume: {
     name: 'Volume', cat: 'Technicals', desc: 'Volume bars at the bottom of the price pane',
@@ -364,6 +367,90 @@ export const INDICATORS = {
         },
         legend() { return [{ v: `${label} · ${fmtClock(startM)}–${fmtClock(endM)}`, c: '#8a8d96' }]; },
         destroy: h.destroy,
+      };
+    },
+  },
+
+  expmove: {
+    name: 'Expected Move (options implied range)', short: 'Expected Move', cat: 'Technicals',
+    desc: 'The price range the options market expects by each expiration, from ATM implied volatility, drawn as a widening range from the current price',
+    params: [
+      { key: 'mode', label: 'Mode', type: 'select', options: ['Listed expirations', 'Fixed terms'], def: 'Listed expirations' },
+      { key: 'horizon', label: 'Horizon', type: 'select', options: Object.keys(EM_HORIZON), def: '1 month' },
+      { key: 'sd', label: 'Std Dev (1 ≈ 68%, 2 ≈ 95%, 3 ≈ 99.7%)', type: 'select', options: ['1', '2', '3'], def: '1' },
+      { key: 'ivSource', label: 'Volatility', type: 'select', options: ['Auto', 'Manual IV'], def: 'Auto' },
+      { key: 'manualIv', label: 'Manual IV (% per year, e.g. 18)', type: 'float', def: 20 },
+      { key: 'upColor', label: 'Upper bound color', type: 'color', def: '#26a69a' },
+      { key: 'dnColor', label: 'Lower bound color', type: 'color', def: '#ef5350' },
+      { key: 'fill', label: 'Fill above and below the current price', type: 'bool', def: true },
+      { key: 'opacity', label: 'Fill strength (%)', type: 'int', def: 10, min: 1 },
+      { key: 'dates', label: 'Show expiration dates', type: 'bool', def: true },
+      { key: 'prices', label: 'Show the bounds on the price axis', type: 'bool', def: true },
+      { key: 'earnings', label: 'Mark upcoming earnings (tastytrade)', type: 'bool', def: true },
+    ],
+    create(ctx, p) {
+      const h = makeHandle(ctx);
+      const sdMult = Math.max(1, Math.min(3, parseInt(p.sd, 10) || 1));
+      const prim = h.prim(new ExpectedMoveCone(ctx, p));
+      const axis = p.prices ? { up: h.pline({ title: `EM +${sdMult}σ`, color: p.upColor, axisLabelVisible: false, axisLabelColor: p.upColor, axisLabelTextColor: textOn(p.upColor) }),
+        dn: h.pline({ title: `EM −${sdMult}σ`, color: p.dnColor, axisLabelVisible: false, axisLabelColor: p.dnColor, axisLabelTextColor: textOn(p.dnColor) }) } : null;
+      let bars = [], vol = null, note = 'loading…', alive = true;
+      const sym = ctx.info?.symbol;
+      const recompute = () => {
+        const n = bars.length;
+        prim.pts = []; prim.anchor = null;
+        if (!n) return;
+        if (ctx.tf.sec >= 2592000) { note = 'not on monthly charts'; return; }
+        let v = vol;
+        if (p.ivSource === 'Manual IV') v = p.manualIv > 0 ? { label: 'manual IV', expirations: [], terms: [{ days: 30, iv: p.manualIv / 100 }] } : null;
+        else if (!v || (!v.expirations.length && !v.terms.length)) { const hv = barsHv(bars, ctx); v = hv ? { label: 'historical volatility of the chart (no options data)', expirations: [], terms: [{ days: 30, iv: hv }] } : null; }
+        if (!v) { if (note !== 'loading…') note = 'no volatility data'; return; }
+        const last = bars[n - 1];
+        const now = Math.max(last.time, Math.floor(Date.now() / 1000));
+        const all = emPoints(v, p.mode, now);
+        let pts = all.filter((q) => q.days <= (EM_HORIZON[p.horizon] ?? 31));
+        if (!pts.length && all.length) pts = [all[0]]; // always at least the nearest expiration
+        if (p.horizon === 'Nearest') pts = pts.slice(0, 1);
+        // weekly charts: one bar can hold several expirations, keep the latest in each bar
+        if (ctx.tf.sec >= 86400) pts = pts.filter((q, i) => i === pts.length - 1 || Math.floor((pts[i + 1].t - last.time) / ctx.tf.sec) !== Math.floor((q.t - last.time) / ctx.tf.sec));
+        const price = last.close;
+        for (const q of pts) { const m = price * q.iv * Math.sqrt(q.days / 365) * sdMult; q.up = price + m; q.dn = price - m; q.move = m; }
+        prim.anchor = { t: last.time, price, now }; prim.pts = pts; prim.v = v; prim.sd = sdMult;
+        // next earnings report: before the open -> 9:30 AM, after the close -> 4:00 PM, unknown -> 4:00 PM
+        const er = p.earnings !== false && p.ivSource !== 'Manual IV' ? vol?.earnings : null;
+        prim.earn = er ? { ...er, t: nyCloseTime(er.date) - (er.when === 'BTO' ? 390 * 60 : 0) } : null;
+        if (prim.earn) prim.earn.inside = pts.length && prim.earn.t > now && prim.earn.t <= pts[pts.length - 1].t;
+        note = '';
+        prim.label = v.label;
+      };
+      const showAxis = () => {
+        if (!axis) return;
+        const q = prim.pts[prim.pts.length - 1];
+        axis.up.applyOptions(q ? { price: q.up, axisLabelVisible: true } : { axisLabelVisible: false });
+        axis.dn.applyOptions(q ? { price: q.dn, axisLabelVisible: true } : { axisLabelVisible: false });
+      };
+      const load = async () => {
+        if (p.ivSource === 'Manual IV' || !sym) { note = ''; return; }
+        try { vol = await fetchExpectedMove(sym); } catch { vol = null; }
+        if (!alive) return;
+        note = '';
+        recompute(); showAxis(); prim.requestUpdate?.();
+      };
+      load();
+      const timer = setInterval(load, 10 * 60000);
+      return {
+        update(bs) { bars = bs; recompute(); showAxis(); prim.requestUpdate?.(); },
+        legend() {
+          if (note) return [{ v: note, c: '#8a8d96' }];
+          const q = prim.pts[prim.pts.length - 1]; if (!q) return [];
+          const pct = (q.move / prim.anchor.price) * 100;
+          const out = [{ v: fmt(q.up), c: p.upColor }, { v: fmt(q.dn), c: p.dnColor },
+            { v: `±${fmt(q.move)} (${pct.toFixed(2)}%) by ${fmtDay(q.t)} · ${sdMult}σ · IV ${(q.iv * 100).toFixed(1)}% · ${prim.label}`, c: '#8a8d96' }];
+          const e = prim.earn;
+          if (e) out.push({ v: `Earnings ${fmtDay(e.t)}${e.when === 'BTO' ? ' before open' : e.when === 'AMC' ? ' after close' : ''}${e.estimated ? ' (est.)' : ''}${e.inside ? ', inside this range' : ', after this range'}`, c: e.inside ? EARN_COLOR : '#8a8d96' });
+          return out;
+        },
+        destroy() { alive = false; clearInterval(timer); h.destroy(); },
       };
     },
   },
@@ -738,6 +825,146 @@ class LevelLines {
         g.beginPath(); g.moveTo(Math.max(0, x0), yy); g.lineTo(Math.min(sz.width, x1), yy); g.stroke();
       }
       g.setLineDash([]);
+    });
+  }
+}
+// ---------- expected move ----------
+const EM_TERMS = [7, 14, 30, 60, 90, 180, 270, 365];
+const EARN_COLOR = '#f0b90b';
+const emFetches = new Map(); // symbol -> { at, promise }, shared by every chart
+function fetchExpectedMove(sym) {
+  const hit = emFetches.get(sym);
+  if (hit && Date.now() - hit.at < 5 * 60000) return hit.promise;
+  const promise = fetch('/api/expected-move?symbol=' + encodeURIComponent(sym)).then((r) => (r.ok ? r.json() : null));
+  emFetches.set(sym, { at: Date.now(), promise });
+  promise.catch(() => emFetches.delete(sym));
+  return promise;
+}
+// "2026-12-11" -> unix time of 4:00 PM New York that day (when most options stop trading)
+export function nyCloseTime(date) {
+  const [y, m, d] = date.split('-').map(Number);
+  const guess = Date.UTC(y, m - 1, d, 21) / 1000; // 4 PM EST
+  const c = etClock(guess);
+  return guess + (960 - c.m) * 60 + (c.d === date ? 0 : c.d < date ? 1440 * 60 : -1440 * 60);
+}
+function fmtDay(t) { const q = parts(t, 'America/New_York'); return `${['', 'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][+q.month]} ${+q.day}`; }
+// Implied volatility at `days` from a term structure [{ days, iv }]: total variance (iv² × time) is
+// interpolated linearly between the known terms; before the first and after the last the IV stays flat.
+export function ivAt(terms, days) {
+  if (!terms.length) return null;
+  if (days <= terms[0].days || terms.length === 1) return days <= terms[0].days ? terms[0].iv : terms[terms.length - 1].iv;
+  for (let i = 1; i < terms.length; i++) {
+    const a = terms[i - 1], b = terms[i];
+    if (days <= b.days) {
+      const w = a.iv ** 2 * a.days + (b.iv ** 2 * b.days - a.iv ** 2 * a.days) * (days - a.days) / (b.days - a.days);
+      return Math.sqrt(Math.max(0, w) / days);
+    }
+  }
+  return terms[terms.length - 1].iv;
+}
+// The points of the range: [{ t, days, iv, date? }]. Listed expirations use each expiration's own ATM IV;
+// fixed terms (and data without an option chain) use 7, 14, 30 ... 365 calendar days, IV interpolated.
+export function emPoints(v, mode, now) {
+  const exps = (v.expirations || []).map((e) => { const t = nyCloseTime(e.date); return { t, days: (t - now) / 86400, iv: e.iv, date: e.date }; })
+    .filter((q) => q.days > 1 / 24);
+  if (mode !== 'Fixed terms' && exps.length) return exps;
+  const terms = exps.length ? exps.map((q) => ({ days: q.days, iv: q.iv })) : [...(v.terms || [])].sort((a, b) => a.days - b.days);
+  if (!terms.length) return [];
+  // without an option chain, a 1-day point (the next session) comes first, for intraday charts
+  const days = exps.length ? EM_TERMS : [1, ...EM_TERMS];
+  return days.map((d) => ({ t: now + d * 86400, days: d, iv: ivAt(terms, d) }));
+}
+// Annualized volatility of the chart's own daily (or weekly) closes, for when no IV is available.
+function barsHv(bs, ctx) {
+  const closes = []; let perYear = 252;
+  if (ctx.tf.sec < 86400) { const ss = sessions(bs, ctx.sessionKey); for (const s of ss) closes.push(bs[s.to].close); }
+  else { for (const b of bs) closes.push(b.close); if (ctx.tf.sec >= 604800) perYear = 52; }
+  const c = closes.slice(-21), r = [];
+  for (let i = 1; i < c.length; i++) if (c[i] > 0 && c[i - 1] > 0) r.push(Math.log(c[i] / c[i - 1]));
+  if (r.length < 5) return null;
+  const m = r.reduce((a, b) => a + b, 0) / r.length;
+  return Math.sqrt(r.reduce((a, b) => a + (b - m) ** 2, 0) / (r.length - 1)) * Math.sqrt(perYear);
+}
+class ExpectedMoveCone {
+  constructor(ctx, p) {
+    this.ctx = ctx; this.p = p; this.pts = []; this.anchor = null; this.sd = 1;
+    this._views = [{ zOrder: () => 'normal', renderer: () => this }];
+  }
+  attached({ requestUpdate }) { this.requestUpdate = requestUpdate; }
+  detached() { this.requestUpdate = null; }
+  paneViews() { return this._views; }
+  updateAllViews() {}
+  // the bound at time t: price ± price × IV(t) × √(days/365) × std dev, IV(t) interpolated between the points
+  boundAt(t) {
+    const a = this.anchor, days = (t - a.now) / 86400;
+    if (days <= 0) return 0;
+    const terms = this.pts.map((q) => ({ days: q.days, iv: q.iv }));
+    return a.price * ivAt(terms, days) * Math.sqrt(days / 365) * this.sd;
+  }
+  draw(target) {
+    const a = this.anchor, pts = this.pts; if (!a || !pts.length) return;
+    const ts = this.ctx.chart.timeScale(), s = this.ctx.main, c = this.ctx.coords, p = this.p;
+    // logicalToCoordinate only takes whole bars: place times between bars by the bar spacing
+    const spacing = ts.options().barSpacing || 6;
+    const X = (t) => { const l = c.timeToLogical(t), f = Math.floor(l), x = ts.logicalToCoordinate(f); return x == null ? null : x + (l - f) * spacing; };
+    const x0 = X(a.t), yp = s.priceToCoordinate(a.price);
+    if (x0 == null || yp == null) return;
+    const lastT = pts[pts.length - 1].t;
+    // sample the curve: denser near the start, where √t bends most
+    const N = 160, up = [[x0, yp]], dn = [[x0, yp]];
+    const t0 = Math.max(a.t, a.now);
+    for (let k = 1; k <= N; k++) {
+      const t = t0 + (lastT - t0) * (k / N) ** 2, m = this.boundAt(t);
+      const x = X(t), yu = s.priceToCoordinate(a.price + m), yd = s.priceToCoordinate(a.price - m);
+      if (x == null || yu == null || yd == null) continue;
+      up.push([x, yu]); dn.push([x, yd]);
+    }
+    const upC = ink(p.upColor || '#26a69a'), dnC = ink(p.dnColor || '#ef5350');
+    target.useMediaCoordinateSpace(({ context: g, mediaSize: sz }) => {
+      const xe = up[up.length - 1][0];
+      if (xe < 0 || x0 > sz.width) return;
+      const path = (arr) => { g.beginPath(); arr.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); };
+      if (p.fill !== false) {
+        const alpha = Math.min(0.6, (p.opacity ?? 10) / 100 * (theme.light ? 1.25 : 1));
+        for (const [arr, col] of [[up, upC], [dn, dnC]]) {
+          path(arr); g.lineTo(xe, yp); g.closePath(); g.fillStyle = hexA(col, alpha); g.fill();
+        }
+      }
+      g.lineWidth = 1.5; g.setLineDash([]);
+      for (const [arr, col] of [[up, upC], [dn, dnC]]) {
+        path(arr); g.strokeStyle = col; g.stroke();
+        // after the last expiration: flat to the price scale
+        const y = arr[arr.length - 1][1];
+        g.lineWidth = 1; g.setLineDash([4, 3]); g.beginPath(); g.moveTo(xe, y); g.lineTo(sz.width, y); g.stroke(); g.setLineDash([]); g.lineWidth = 1.5;
+      }
+      // dots at each expiration, with its date above the upper one
+      g.font = '10px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'bottom';
+      let lastLabelX = -Infinity;
+      for (const q of pts) {
+        const x = X(q.t), yu = s.priceToCoordinate(q.up), yd = s.priceToCoordinate(q.dn);
+        if (x == null || yu == null || yd == null || x < -5 || x > sz.width + 5) continue;
+        g.fillStyle = upC; g.beginPath(); g.arc(x, yu, 2.5, 0, 2 * Math.PI); g.fill();
+        g.fillStyle = dnC; g.beginPath(); g.arc(x, yd, 2.5, 0, 2 * Math.PI); g.fill();
+        if (p.dates !== false && x - lastLabelX > 44) {
+          g.fillStyle = theme.light ? '#555a66' : '#9598a1'; g.fillText(fmtDay(q.t), x, yu - 5); lastLabelX = x;
+        }
+      }
+      // upcoming earnings inside the range: dashed line between the bounds and an "E" badge
+      const e = this.earn;
+      if (e?.inside) {
+        const x = X(e.t), m = this.boundAt(e.t);
+        const yu = s.priceToCoordinate(a.price + m), yd = s.priceToCoordinate(a.price - m);
+        if (x != null && yu != null && yd != null && x > -10 && x < sz.width + 10) {
+          const col = theme.light ? darken(EARN_COLOR) : EARN_COLOR, xx = Math.round(x) + 0.5;
+          g.strokeStyle = col; g.lineWidth = 1; g.setLineDash([3, 3]);
+          g.beginPath(); g.moveTo(xx, yu); g.lineTo(xx, yd); g.stroke(); g.setLineDash([]);
+          const r = 8, cy = yd + r + 4;
+          g.fillStyle = col; g.beginPath(); g.arc(xx, cy, r, 0, 2 * Math.PI); g.fill();
+          g.fillStyle = '#131722'; g.font = 'bold 10px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+          g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('E', xx, cy + 0.5);
+        }
+      }
+      g.textAlign = 'start';
     });
   }
 }

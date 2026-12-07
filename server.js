@@ -308,6 +308,95 @@ async function yfSearch(q) {
   return out.slice(0, 20);
 }
 
+// ---------------- Expected move: implied volatility ----------------
+// The Expected Move indicator asks for the market's implied volatility (IV) of a symbol:
+//  - tastytrade login: the ATM IV of every listed option expiration (market metrics). Futures use the
+//    futures options when tastytrade has them, else a matching ETF (/ES -> SPY ...).
+//  - free data: Cboe volatility indexes from Yahoo (VIX family for the S&P 500, VXN Nasdaq, RVX Russell,
+//    VXD Dow, GVZ gold, OVX oil), else the symbol's 20-day historical volatility.
+// Answer: { source, label, expirations: [{ date, iv }], terms: [{ days, iv }], earnings? } with iv as a fraction (0.16 = 16%).
+// earnings (tastytrade only): the next earnings report date, so the chart can mark it inside the range.
+const EM_PROXY = { ES: 'SPY', MES: 'SPY', NQ: 'QQQ', MNQ: 'QQQ', RTY: 'IWM', M2K: 'IWM', YM: 'DIA', MYM: 'DIA',
+  GC: 'GLD', MGC: 'GLD', SI: 'SLV', SIL: 'SLV', CL: 'USO', MCL: 'USO', NG: 'UNG', ZB: 'TLT', ZN: 'IEF', HG: 'CPER' };
+const SPX_TERM = [['^VIX1D', 1], ['^VIX9D', 9], ['^VIX', 30], ['^VIX3M', 93], ['^VIX6M', 183], ['^VIX1Y', 365]];
+const EM_VOLIDX = [
+  [['ES', 'MES', 'SPY', 'SPX', 'XSP', '^GSPC', 'VOO', 'IVV', 'SPXW'], SPX_TERM, 'Cboe VIX indexes'],
+  [['NQ', 'MNQ', 'QQQ', 'NDX', '^NDX', 'QQQM'], [['^VXN', 30]], 'Cboe VXN'],
+  [['RTY', 'M2K', 'IWM', 'RUT', '^RUT'], [['^RVX', 30]], 'Cboe RVX'],
+  [['YM', 'MYM', 'DIA', 'DJI', '^DJI'], [['^VXD', 30]], 'Cboe VXD'],
+  [['GC', 'MGC', 'GLD', 'IAU'], [['^GVZ', 30]], 'Cboe GVZ'],
+  [['CL', 'MCL', 'USO'], [['^OVX', 30]], 'Cboe OVX'],
+];
+const emCache = new Map(); // symbol -> { at, data }
+
+async function ttExpectedMove(sym) {
+  const root = sym.startsWith('/') ? (/^\/([A-Z0-9]{1,3}?)[FGHJKMNQUVXZ]\d{1,2}$/.exec(sym)?.[1] || sym.slice(1)) : null;
+  const tries = root ? ['/' + root, EM_PROXY[root]].filter(Boolean) : [sym];
+  for (const s of tries) {
+    let it;
+    try { it = ((await tt(`/market-metrics?symbols=${encodeURIComponent(s)}`)).items || [])[0]; } catch { continue; }
+    if (!it) continue;
+    const today = ymd(Math.floor(Date.now() / 1000), 'America/New_York');
+    const byDate = new Map(); // several option series on one date (e.g. SPX and SPXW): keep the lowest IV
+    for (const e of it['option-expiration-implied-volatilities'] || []) {
+      const iv = Number(e['implied-volatility']), date = e['expiration-date'];
+      if (!(iv > 0) || !date || date < today) continue;
+      if (!byDate.has(date) || iv < byDate.get(date)) byDate.set(date, iv);
+    }
+    const expirations = [...byDate].sort((a, b) => (a[0] < b[0] ? -1 : 1)).map(([date, iv]) => ({ date, iv }));
+    const ivx = Number(it['implied-volatility-index']);
+    if (!expirations.length && !(ivx > 0)) continue;
+    const via = s === sym || s === '/' + root ? '' : ` (${s} options)`;
+    // next earnings report (stocks): { date, when: 'BTO' before the open | 'AMC' after the close, estimated }
+    const er = it.earnings, erDate = er?.['expected-report-date'];
+    const earnings = !root && erDate && erDate >= today ? { date: erDate, when: er['time-of-day'] || null, estimated: !!er.estimated } : null;
+    return { source: 'tastytrade', label: `tastytrade IV${via}`, expirations, terms: ivx > 0 ? [{ days: 30, iv: ivx }] : [], earnings };
+  }
+  return null;
+}
+
+async function yfLast(yahooSym) {
+  const body = await yfGet(`/v8/finance/chart/${encodeURIComponent(yahooSym)}?interval=1d&range=5d`, 5 * 60000);
+  const meta = body?.chart?.result?.[0]?.meta;
+  return Number(meta?.regularMarketPrice) || null;
+}
+async function freeExpectedMove(sym) {
+  const map = yfMap(sym);
+  const key = map.kind === 'future' ? map.root : map.symbol;
+  const grp = EM_VOLIDX.find(([keys]) => keys.includes(key));
+  if (grp) {
+    const terms = [];
+    await Promise.all(grp[1].map(async ([idx, days]) => {
+      const v = await yfLast(idx).catch(() => null);
+      if (v > 0) terms.push({ days, iv: v / 100 });
+    }));
+    if (terms.length) return { source: 'volindex', label: `${grp[2]} (delayed)`, expirations: [], terms: terms.sort((a, b) => a.days - b.days) };
+  }
+  // historical volatility: annualized standard deviation of the last 20 daily log returns
+  const body = await yfGet(`/v8/finance/chart/${encodeURIComponent(map.yahoo)}?interval=1d&range=3mo`, 30 * 60000);
+  const closes = (body?.chart?.result?.[0]?.indicators?.quote?.[0]?.close || []).filter((c) => c > 0);
+  const r = []; for (let i = Math.max(1, closes.length - 20); i < closes.length; i++) r.push(Math.log(closes[i] / closes[i - 1]));
+  if (r.length < 10) return null;
+  const m = r.reduce((a, b) => a + b, 0) / r.length;
+  const sd = Math.sqrt(r.reduce((a, b) => a + (b - m) ** 2, 0) / (r.length - 1));
+  const annual = map.kind === 'crypto' ? 365 : 252;
+  return { source: 'hv', label: '20-day historical volatility (no options data)', expirations: [], terms: [{ days: 30, iv: sd * Math.sqrt(annual) }] };
+}
+
+async function expectedMove(sym) {
+  sym = String(sym || '').trim().toUpperCase();
+  if (!sym) throw new Error('empty symbol');
+  const hit = emCache.get(sym);
+  if (hit && Date.now() - hit.at < 5 * 60000) return hit.data;
+  let out = null;
+  if (isConfigured() && !lastError) out = await ttExpectedMove(sym).catch(() => null);
+  if (!out && !FORCE_DEMO && dataSource() !== 'demo') out = await freeExpectedMove(sym).catch(() => null);
+  out ||= { source: 'none', label: '', expirations: [], terms: [] };
+  if (emCache.size > 200) emCache.clear();
+  emCache.set(sym, { at: Date.now(), data: out });
+  return out;
+}
+
 function dataSource() { return String(loadConfig().dataSource || 'free').toLowerCase() === 'demo' ? 'demo' : 'free'; }
 
 // ---------------- HTTP ----------------
@@ -430,6 +519,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, out);
     }
     if (p === '/api/version') return send(res, 200, await versionInfo());
+    if (p === '/api/expected-move') return send(res, 200, await expectedMove(url.searchParams.get('symbol')));
     if (p === '/api/quote-token') {
       if (!isConfigured()) return send(res, 400, { error: 'not configured' });
       return send(res, 200, await getQuoteToken(url.searchParams.has('refresh')));
