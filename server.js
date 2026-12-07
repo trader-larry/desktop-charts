@@ -314,7 +314,8 @@ async function yfSearch(q) {
 //    futures options when tastytrade has them, else a matching ETF (/ES -> SPY ...).
 //  - free data: Cboe volatility indexes from Yahoo (VIX family for the S&P 500, VXN Nasdaq, RVX Russell,
 //    VXD Dow, GVZ gold, OVX oil), else the symbol's 20-day historical volatility.
-// Answer: { source, label, expirations: [{ date, iv }], terms: [{ days, iv }] } with iv as a fraction (0.16 = 16%).
+// Answer: { source, label, expirations: [{ date, iv }], terms: [{ days, iv }], earnings? } with iv as a fraction (0.16 = 16%).
+// earnings (tastytrade only): the next earnings report date, so the chart can mark it inside the range.
 const EM_PROXY = { ES: 'SPY', MES: 'SPY', NQ: 'QQQ', MNQ: 'QQQ', RTY: 'IWM', M2K: 'IWM', YM: 'DIA', MYM: 'DIA',
   GC: 'GLD', MGC: 'GLD', SI: 'SLV', SIL: 'SLV', CL: 'USO', MCL: 'USO', NG: 'UNG', ZB: 'TLT', ZN: 'IEF', HG: 'CPER' };
 const SPX_TERM = [['^VIX1D', 1], ['^VIX9D', 9], ['^VIX', 30], ['^VIX3M', 93], ['^VIX6M', 183], ['^VIX1Y', 365]];
@@ -346,7 +347,10 @@ async function ttExpectedMove(sym) {
     const ivx = Number(it['implied-volatility-index']);
     if (!expirations.length && !(ivx > 0)) continue;
     const via = s === sym || s === '/' + root ? '' : ` (${s} options)`;
-    return { source: 'tastytrade', label: `tastytrade IV${via}`, expirations, terms: ivx > 0 ? [{ days: 30, iv: ivx }] : [] };
+    // next earnings report (stocks): { date, when: 'BTO' before the open | 'AMC' after the close, estimated }
+    const er = it.earnings, erDate = er?.['expected-report-date'];
+    const earnings = !root && erDate && erDate >= today ? { date: erDate, when: er['time-of-day'] || null, estimated: !!er.estimated } : null;
+    return { source: 'tastytrade', label: `tastytrade IV${via}`, expirations, terms: ivx > 0 ? [{ days: 30, iv: ivx }] : [], earnings };
   }
   return null;
 }

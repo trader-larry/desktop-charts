@@ -386,6 +386,7 @@ export const INDICATORS = {
       { key: 'opacity', label: 'Fill strength (%)', type: 'int', def: 10, min: 1 },
       { key: 'dates', label: 'Show expiration dates', type: 'bool', def: true },
       { key: 'prices', label: 'Show the bounds on the price axis', type: 'bool', def: true },
+      { key: 'earnings', label: 'Mark upcoming earnings (tastytrade)', type: 'bool', def: true },
     ],
     create(ctx, p) {
       const h = makeHandle(ctx);
@@ -415,6 +416,10 @@ export const INDICATORS = {
         const price = last.close;
         for (const q of pts) { const m = price * q.iv * Math.sqrt(q.days / 365) * sdMult; q.up = price + m; q.dn = price - m; q.move = m; }
         prim.anchor = { t: last.time, price, now }; prim.pts = pts; prim.v = v; prim.sd = sdMult;
+        // next earnings report: before the open -> 9:30 AM, after the close -> 4:00 PM, unknown -> 4:00 PM
+        const er = p.earnings !== false && p.ivSource !== 'Manual IV' ? vol?.earnings : null;
+        prim.earn = er ? { ...er, t: nyCloseTime(er.date) - (er.when === 'BTO' ? 390 * 60 : 0) } : null;
+        if (prim.earn) prim.earn.inside = pts.length && prim.earn.t > now && prim.earn.t <= pts[pts.length - 1].t;
         note = '';
         prim.label = v.label;
       };
@@ -439,8 +444,11 @@ export const INDICATORS = {
           if (note) return [{ v: note, c: '#8a8d96' }];
           const q = prim.pts[prim.pts.length - 1]; if (!q) return [];
           const pct = (q.move / prim.anchor.price) * 100;
-          return [{ v: fmt(q.up), c: p.upColor }, { v: fmt(q.dn), c: p.dnColor },
+          const out = [{ v: fmt(q.up), c: p.upColor }, { v: fmt(q.dn), c: p.dnColor },
             { v: `±${fmt(q.move)} (${pct.toFixed(2)}%) by ${fmtDay(q.t)} · ${sdMult}σ · IV ${(q.iv * 100).toFixed(1)}% · ${prim.label}`, c: '#8a8d96' }];
+          const e = prim.earn;
+          if (e) out.push({ v: `Earnings ${fmtDay(e.t)}${e.when === 'BTO' ? ' before open' : e.when === 'AMC' ? ' after close' : ''}${e.estimated ? ' (est.)' : ''}${e.inside ? ', inside this range' : ', after this range'}`, c: e.inside ? EARN_COLOR : '#8a8d96' });
+          return out;
         },
         destroy() { alive = false; clearInterval(timer); h.destroy(); },
       };
@@ -822,6 +830,7 @@ class LevelLines {
 }
 // ---------- expected move ----------
 const EM_TERMS = [7, 14, 30, 60, 90, 180, 270, 365];
+const EARN_COLOR = '#f0b90b';
 const emFetches = new Map(); // symbol -> { at, promise }, shared by every chart
 function fetchExpectedMove(sym) {
   const hit = emFetches.get(sym);
@@ -938,6 +947,21 @@ class ExpectedMoveCone {
         g.fillStyle = dnC; g.beginPath(); g.arc(x, yd, 2.5, 0, 2 * Math.PI); g.fill();
         if (p.dates !== false && x - lastLabelX > 44) {
           g.fillStyle = theme.light ? '#555a66' : '#9598a1'; g.fillText(fmtDay(q.t), x, yu - 5); lastLabelX = x;
+        }
+      }
+      // upcoming earnings inside the range: dashed line between the bounds and an "E" badge
+      const e = this.earn;
+      if (e?.inside) {
+        const x = X(e.t), m = this.boundAt(e.t);
+        const yu = s.priceToCoordinate(a.price + m), yd = s.priceToCoordinate(a.price - m);
+        if (x != null && yu != null && yd != null && x > -10 && x < sz.width + 10) {
+          const col = theme.light ? darken(EARN_COLOR) : EARN_COLOR, xx = Math.round(x) + 0.5;
+          g.strokeStyle = col; g.lineWidth = 1; g.setLineDash([3, 3]);
+          g.beginPath(); g.moveTo(xx, yu); g.lineTo(xx, yd); g.stroke(); g.setLineDash([]);
+          const r = 8, cy = yd + r + 4;
+          g.fillStyle = col; g.beginPath(); g.arc(xx, cy, r, 0, 2 * Math.PI); g.fill();
+          g.fillStyle = '#131722'; g.font = 'bold 10px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+          g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText('E', xx, cy + 0.5);
         }
       }
       g.textAlign = 'start';
