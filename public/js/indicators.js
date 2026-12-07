@@ -394,7 +394,7 @@ export const INDICATORS = {
       const prim = h.prim(new ExpectedMoveCone(ctx, p));
       const axis = p.prices ? { up: h.pline({ title: `EM +${sdMult}σ`, color: p.upColor, axisLabelVisible: false, axisLabelColor: p.upColor, axisLabelTextColor: textOn(p.upColor) }),
         dn: h.pline({ title: `EM −${sdMult}σ`, color: p.dnColor, axisLabelVisible: false, axisLabelColor: p.dnColor, axisLabelTextColor: textOn(p.dnColor) }) } : null;
-      let bars = [], vol = null, note = 'loading…', alive = true;
+      let bars = [], vol = null, loaded = false, note = 'loading…', alive = true;
       const sym = ctx.info?.symbol;
       const recompute = () => {
         const n = bars.length;
@@ -403,12 +403,14 @@ export const INDICATORS = {
         if (ctx.tf.sec >= 2592000) { note = 'not on monthly charts'; return; }
         let v = vol;
         if (p.ivSource === 'Manual IV') v = p.manualIv > 0 ? { label: 'manual IV', expirations: [], terms: [{ days: 30, iv: p.manualIv / 100 }] } : null;
+        else if (!loaded) return; // wait for the options data, don't flash a historical-volatility range first
         else if (!v || (!v.expirations.length && !v.terms.length)) { const hv = barsHv(bars, ctx); v = hv ? { label: 'historical volatility of the chart (no options data)', expirations: [], terms: [{ days: 30, iv: hv }] } : null; }
         if (!v) { if (note !== 'loading…') note = 'no volatility data'; return; }
         const last = bars[n - 1];
         const now = Math.max(last.time, Math.floor(Date.now() / 1000));
-        const all = emPoints(v, p.mode, now);
-        let pts = all.filter((q) => q.days <= (EM_HORIZON[p.horizon] ?? 31));
+        const all = emPoints(v, p.mode, now, ctx.info?.kind === 'crypto');
+        // half a day of slack: next Friday's 4 PM expiration is ~7.3 days away during Friday's session
+        let pts = all.filter((q) => q.days <= (EM_HORIZON[p.horizon] ?? 31) + 0.5);
         if (!pts.length && all.length) pts = [all[0]]; // always at least the nearest expiration
         if (p.horizon === 'Nearest') pts = pts.slice(0, 1);
         // weekly charts: one bar can hold several expirations, keep the latest in each bar
@@ -420,7 +422,9 @@ export const INDICATORS = {
         // next earnings report: before the open -> 9:30 AM, after the close -> 4:00 PM, unknown -> 4:00 PM
         const er = p.earnings !== false && p.ivSource !== 'Manual IV' ? vol?.earnings : null;
         prim.earn = er ? { ...er, t: nyCloseTime(er.date) - (er.when === 'BTO' ? 390 * 60 : 0) } : null;
-        if (prim.earn) prim.earn.inside = pts.length && prim.earn.t > now && prim.earn.t <= pts[pts.length - 1].t;
+        if (prim.earn && prim.earn.t <= now) prim.earn = null; // already reported (earlier today)
+        // after-close earnings on an expiration day come after that expiration's 4 PM close: strictly before
+        if (prim.earn) prim.earn.inside = pts.length > 0 && prim.earn.t < pts[pts.length - 1].t;
         note = '';
         prim.label = v.label;
       };
@@ -434,6 +438,7 @@ export const INDICATORS = {
         if (p.ivSource === 'Manual IV' || !sym) { note = ''; return; }
         try { vol = await fetchExpectedMove(sym); } catch { vol = null; }
         if (!alive) return;
+        loaded = true;
         note = '';
         recompute(); showAxis(); prim.requestUpdate?.();
       };
@@ -865,19 +870,32 @@ export function ivAt(terms, days) {
 }
 // The points of the range: [{ t, days, iv, date? }]. Listed expirations use each expiration's own ATM IV;
 // fixed terms (and data without an option chain) use 7, 14, 30 ... 365 calendar days, IV interpolated.
-export function emPoints(v, mode, now) {
+// The next 4:00 PM New York close on a weekday that is at least an hour away.
+function nextClose(now) {
+  const d0 = Date.parse(etClock(now).d + 'T12:00:00Z');
+  for (let k = 0; k < 8; k++) {
+    const day = new Date(d0 + k * 864e5), w = day.getUTCDay();
+    if (w === 0 || w === 6) continue;
+    const t = nyCloseTime(day.toISOString().slice(0, 10));
+    if (t > now + 3600) return t;
+  }
+  return now + 86400;
+}
+export function emPoints(v, mode, now, allDays = false) {
   const exps = (v.expirations || []).map((e) => { const t = nyCloseTime(e.date); return { t, days: (t - now) / 86400, iv: e.iv, date: e.date }; })
     .filter((q) => q.days > 1 / 24);
   if (mode !== 'Fixed terms' && exps.length) return exps;
   const terms = exps.length ? exps.map((q) => ({ days: q.days, iv: q.iv })) : [...(v.terms || [])].sort((a, b) => a.days - b.days);
   if (!terms.length) return [];
-  // without an option chain, a 1-day point (the next session) comes first, for intraday charts
-  const days = exps.length ? EM_TERMS : [1, ...EM_TERMS];
-  return days.map((d) => ({ t: now + d * 86400, days: d, iv: ivAt(terms, d) }));
+  const out = EM_TERMS.map((d) => ({ t: now + d * 86400, days: d, iv: ivAt(terms, d) }));
+  // without an option chain, the next session's close comes first (for intraday charts), not "now + 1 day",
+  // which on a Friday would land on Saturday
+  if (!exps.length) { const t = allDays ? now + 86400 : nextClose(now), d = (t - now) / 86400; out.unshift({ t, days: d, iv: ivAt(terms, d) }); }
+  return out;
 }
 // Annualized volatility of the chart's own daily (or weekly) closes, for when no IV is available.
 function barsHv(bs, ctx) {
-  const closes = []; let perYear = 252;
+  const closes = []; let perYear = ctx.info?.kind === 'crypto' ? 365 : 252; // crypto trades every day
   if (ctx.tf.sec < 86400) { const ss = sessions(bs, ctx.sessionKey); for (const s of ss) closes.push(bs[s.to].close); }
   else { for (const b of bs) closes.push(b.close); if (ctx.tf.sec >= 604800) perYear = 52; }
   const c = closes.slice(-21), r = [];
