@@ -237,6 +237,9 @@ class ChartPane {
       crosshair: { mode: CrosshairMode.Normal, vertLine: { color: CHART_COLORS.cross, style: LineStyle.Dashed, labelBackgroundColor: CHART_COLORS.crossLabel }, horzLine: { color: CHART_COLORS.cross, style: LineStyle.Dashed, labelBackgroundColor: CHART_COLORS.crossLabel } },
       rightPriceScale: { borderColor: CHART_COLORS.border, scaleMargins: { top: S.margins.top / 100, bottom: S.margins.bottom / 100 } },
       timeScale: { borderColor: CHART_COLORS.border, rightOffset: S.margins.right, barSpacing: 7, timeVisible: true, secondsVisible: false,
+        // the future time-axis points are whitespace: a new live bar replaces one, and without this the view
+        // would not scroll with it (bars march off the right edge instead of keeping the right padding)
+        allowShiftVisibleRangeOnWhitespaceReplacement: true,
         tickMarkFormatter: (t, type) => fmtTick(t, type, S.tz, self.tf?.sec >= 86400) },
       localization: { timeFormatter: (t) => fmtCrosshair(t, S.tz, self.tf.sec) },
     });
