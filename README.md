@@ -114,8 +114,10 @@ works for market data):
 1. In your Public.com account settings, create an **API secret key** ([Public's quickstart](https://public.com/api/docs/quickstart) shows where).
 2. In the chart app click the gear icon, paste it under **Public.com**, and press **Save and use Public.com**.
 
-Stocks, ETFs, indexes and crypto then come from Public; charts refresh every 5 seconds and the watchlist
-every 5 seconds. Public has no futures, so futures symbols keep using the free delayed Yahoo data. Settings →
+Stocks, ETFs, indexes and crypto then come from Public; charts and the watchlist refresh every 5 seconds.
+Public only gives a day of 1-minute bars, a week of 5 to 30-minute bars and a month of hourly bars, so
+intraday charts show today's bars from Public and the days before from the free Yahoo data (daily and
+weekly charts are all Public). Public has no futures, so futures symbols keep using the free delayed Yahoo data. Settings →
 Data source → **Use** picks the source: *Automatic* (tastytrade if logged in, else Public.com if a key is
 saved, else free delayed data), or always tastytrade, Public.com or free data. The key is stored in
 `config.json` as `"public": { "secretKey": "..." }`, never reaches the browser, and is only sent to
