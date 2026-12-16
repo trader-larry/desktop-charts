@@ -309,7 +309,7 @@ export class FreeFeed {
   // Charts on the same symbol + timeframe share one poller.
   subscribeChart(info, tf, opts, onBars) {
     const rth = !!(opts.rth && info.kind === 'equity' && tf.sec < 86400);
-    const clean = !!opts.clean && tf.id === '4h'; // 4h bars are built on the server: it cleans their 1h bars
+    const clean = !!opts.clean && tf.sec < 86400; // the server trims extended-hours wicks and cleans 4h's 1h bars
     const key = `${info.symbol}|${tf.id}|${rth}|${clean}`;
     let st = this.subs.get(key);
     if (!st) {
