@@ -298,8 +298,8 @@ export class FreeFeed {
     const r = await fetch(this.api + '/search?q=' + encodeURIComponent(q));
     return r.ok ? r.json() : [];
   }
-  async bars(info, tf, rth, since) {
-    const qs = new URLSearchParams({ symbol: info.symbol, tf: tf.id, rth: rth ? '1' : '0' });
+  async bars(info, tf, rth, since, clean) {
+    const qs = new URLSearchParams({ symbol: info.symbol, tf: tf.id, rth: rth ? '1' : '0', clean: clean ? '1' : '0' });
     if (since) qs.set('since', since);
     const r = await fetch(this.api + '/bars?' + qs);
     const j = await r.json().catch(() => ({}));
@@ -309,10 +309,11 @@ export class FreeFeed {
   // Charts on the same symbol + timeframe share one poller.
   subscribeChart(info, tf, opts, onBars) {
     const rth = !!(opts.rth && info.kind === 'equity' && tf.sec < 86400);
-    const key = `${info.symbol}|${tf.id}|${rth}`;
+    const clean = !!opts.clean && tf.id === '4h'; // 4h bars are built on the server: it cleans their 1h bars
+    const key = `${info.symbol}|${tf.id}|${rth}|${clean}`;
     let st = this.subs.get(key);
     if (!st) {
-      st = { key, info, tf, rth, listeners: new Set(), bars: [], loaded: false, timer: null };
+      st = { key, info, tf, rth, clean, listeners: new Set(), bars: [], loaded: false, timer: null };
       this.subs.set(key, st);
       st.listeners.add(onBars);
       this.load(st);
@@ -329,7 +330,7 @@ export class FreeFeed {
   emit(st, arr, kind) { for (const fn of [...st.listeners]) { try { fn(arr.map((b) => ({ ...b })), kind); } catch (e) { console.error(e); } } }
   async load(st) {
     try {
-      st.bars = await this.bars(st.info, st.tf, st.rth);
+      st.bars = await this.bars(st.info, st.tf, st.rth, 0, st.clean);
       if (st.dead) return;
       st.loaded = true; this.ok();
       this.emit(st, st.bars, st.bars.length ? 'reset' : 'nodata');
@@ -349,7 +350,7 @@ export class FreeFeed {
     try {
       const last = st.bars[st.bars.length - 1];
       const since = last ? last.time - (st.tf.sec < 86400 ? Math.max(1800, 3 * st.tf.sec) : 0) : 0;
-      const fresh = await this.bars(st.info, st.tf, st.rth, since);
+      const fresh = await this.bars(st.info, st.tf, st.rth, since, st.clean);
       if (st.dead) return;
       this.ok();
       if (!fresh.length) { this.schedule(st); return; }

@@ -241,8 +241,33 @@ async function yfBars(appSymbol, tfId, opts = {}) {
     cur.high = Math.max(cur.high, b.high); cur.low = Math.min(cur.low, b.low); cur.close = b.close; cur.volume = Math.max(cur.volume, b.volume);
   }
   bars = [...byTime.values()].sort((a, b) => a.time - b.time);
-  if (tf.group) bars = groupBars(bars, tf.sec, map.kind);
+  if (tf.group) bars = groupBars(opts.clean ? cleanStray(bars) : bars, tf.sec, map.kind);
   return { bars, meta: res.meta || {}, map };
+}
+
+// Stray late prints (a copy of cleanPrints in public/js/util.js). 4h bars are built here from 1h bars, so a
+// bad extended-hours print would be hidden inside a big 4h candle where the chart can't spot it: clean the
+// 1h bars first when the chart's "Hide stray late prints" setting is on.
+function cleanStray(bars) {
+  const n = bars.length, W = 10, out = bars.slice();
+  const med = (a) => { if (!a.length) return 0; a.sort((x, y) => x - y); return a[a.length >> 1]; };
+  for (let i = 0; i < n; i++) {
+    const b = bars[i], nb = [];
+    for (let j = Math.max(0, i - W); j <= Math.min(n - 1, i + W); j++) if (j !== i) nb.push(bars[j]);
+    if (nb.length < 6) { out[i] = { ...b }; continue; }
+    const typ = Math.max(med(nb.map((x) => x.high - x.low)), Math.abs(b.close) * 0.0004), tol = 8 * typ;
+    const need = Math.max(2, Math.ceil(nb.length / 4));
+    const ok = (v) => { let c = 0; for (const x of nb) if (v >= Math.min(x.open, x.close) - tol && v <= Math.max(x.open, x.close) + tol && ++c >= need) return true; return false; };
+    let { open, high, low, close } = b;
+    const prev = i > 0 ? out[i - 1].close : null;
+    if (!ok(open)) open = prev ?? close;
+    if (!ok(close)) close = ok(open) ? open : prev ?? open;
+    if (!ok(high)) high = Math.max(open, close);
+    if (!ok(low)) low = Math.min(open, close);
+    high = Math.max(high, open, close); low = Math.min(low, open, close);
+    out[i] = { ...b, open, high, low, close };
+  }
+  return out;
 }
 
 // 1h bars -> 4h bars, starting at 18:00 New York for futures, 9:30 for stocks, midnight UTC for crypto.
@@ -479,7 +504,7 @@ async function pubBars(appSymbol, tfId, opts = {}) {
   if (!tf.daily && !polling) {
     const [today, hist] = await Promise.all([
       pubFetchBars(map, tf, rth, false, 'DAY').catch(() => null),
-      yfBars(appSymbol, tfId, { rth: opts.rth }).then((r) => r.bars).catch(() => null),
+      yfBars(appSymbol, tfId, { rth: opts.rth, clean: opts.clean }).then((r) => r.bars).catch(() => null),
     ]);
     if (today && hist?.length) { out = today; history = hist; }
     else out = await pubFetchBars(map, tf, rth, false);
@@ -506,7 +531,7 @@ async function pubBars(appSymbol, tfId, opts = {}) {
     else { cur.high = Math.max(cur.high, b.high); cur.low = Math.min(cur.low, b.low); cur.close = b.close; cur.volume += b.volume; }
   }
   bars = [...byTime.values()].sort((a, b) => a.time - b.time);
-  if (tf.group === 'session') bars = groupBars(bars, tf.sec, map.kind);
+  if (tf.group === 'session') bars = groupBars(opts.clean ? cleanStray(bars) : bars, tf.sec, map.kind);
   else if (tf.group === 'fixed') {
     const g = []; let cur = null;
     for (const b of bars) {
@@ -770,7 +795,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (p === '/api/public/bars') {
       if (!pubConfigured()) return send(res, 400, { error: 'Public.com is not configured' });
-      const bars = await pubBars(url.searchParams.get('symbol'), url.searchParams.get('tf'), { since: url.searchParams.get('since'), rth: url.searchParams.get('rth') === '1' });
+      const bars = await pubBars(url.searchParams.get('symbol'), url.searchParams.get('tf'), { since: url.searchParams.get('since'), rth: url.searchParams.get('rth') === '1', clean: url.searchParams.get('clean') === '1' });
       return send(res, 200, { bars });
     }
     if (p === '/api/public/resolve') {
@@ -809,7 +834,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, await pubQuotes(syms));
     }
     if (p === '/api/free/bars') {
-      const out = await yfBars(url.searchParams.get('symbol'), url.searchParams.get('tf'), { since: url.searchParams.get('since'), rth: url.searchParams.get('rth') === '1' });
+      const out = await yfBars(url.searchParams.get('symbol'), url.searchParams.get('tf'), { since: url.searchParams.get('since'), rth: url.searchParams.get('rth') === '1', clean: url.searchParams.get('clean') === '1' });
       return send(res, 200, { bars: out.bars });
     }
     if (p === '/api/free/resolve') return send(res, 200, await yfResolve(url.searchParams.get('symbol')));
