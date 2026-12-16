@@ -410,7 +410,7 @@ const PUB_TF = {
   '15m': { agg: 'FIFTEEN_MINUTES', sec: 900, periods: ['QUARTER', 'MONTH', 'WEEK'] },
   '30m': { agg: 'THIRTY_MINUTES', sec: 1800, periods: ['QUARTER', 'MONTH', 'WEEK'] },
   '1h': { agg: 'ONE_HOUR', sec: 3600, periods: ['YEAR', 'HALF_YEAR', 'QUARTER', 'MONTH'] },
-  '4h': { agg: 'ONE_HOUR', sec: 14400, periods: ['YEAR', 'HALF_YEAR', 'QUARTER'], group: 'session' },
+  '4h': { agg: 'ONE_HOUR', sec: 14400, periods: ['YEAR', 'HALF_YEAR', 'QUARTER', 'MONTH', 'WEEK'], group: 'session' },
   D: { agg: 'ONE_DAY', sec: 86400, periods: ['FIVE_YEARS', 'YEAR'], daily: true, poll: 'MONTH' },
   W: { agg: 'ONE_WEEK', sec: 604800, periods: ['TEN_YEARS', 'FIVE_YEARS', 'YEAR'], daily: true, poll: 'YEAR' },
 };
@@ -447,9 +447,9 @@ function pubDate(ts) { // trading date "Y-M-D" of a daily bar
 
 async function pubFetchBars(map, tf, rth, polling) {
   const toggle = rth ? 'REGULAR_HOURS' : 'REGULAR_AND_EXTENDED_HOURS';
-  const key = `${map.type}|${tf.agg}`;
+  const key = `${map.type}|${tf.agg}|${tf.periods.join()}`;
   let periods = polling ? [tf.poll || 'DAY'] : tf.periods;
-  if (!polling && pubGood.has(key)) periods = tf.periods.slice(tf.periods.indexOf(pubGood.get(key)));
+  if (!polling && pubGood.has(key)) periods = tf.periods.slice(Math.max(0, tf.periods.indexOf(pubGood.get(key))));
   let lastErr = null;
   for (const period of periods) {
     const q = map.type === 'EQUITY' ? `?tradingSessionToggle=${toggle}` : '';
@@ -760,6 +760,31 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/public/resolve') {
       if (!pubConfigured()) return send(res, 400, { error: 'Public.com is not configured' });
       return send(res, 200, await pubResolve(url.searchParams.get('symbol')));
+    }
+    // Diagnostic: what Public returns for every bar size and period (open in the browser, share the result).
+    if (p === '/api/public/probe') {
+      if (!pubConfigured()) return send(res, 400, { error: 'Public.com is not configured' });
+      const map = pubMap(url.searchParams.get('symbol') || 'SPY');
+      if (!map) return send(res, 400, { error: 'futures are not on Public' });
+      const aggs = ['ONE_MINUTE', 'FIVE_MINUTES', 'FIFTEEN_MINUTES', 'THIRTY_MINUTES', 'ONE_HOUR', 'ONE_DAY'];
+      const periods = ['DAY', 'WEEK', 'MONTH', 'QUARTER', 'HALF_YEAR', 'YEAR'];
+      const out = [];
+      for (const agg of aggs) for (const period of periods) {
+        const row = { agg, period };
+        try {
+          const r = await pub(`/userapigateway/historicdata/${map.type}/${encodeURIComponent(map.pub)}/${period}/${agg}`);
+          for (const k of ['preMarket', 'regularMarket', 'afterMarket']) {
+            const b = r?.[k]?.bars || [];
+            row[k] = b.length ? `${b.length} bars ${b[0].timestamp} .. ${b[b.length - 1].timestamp}` : '0';
+          }
+        } catch (e) { row.error = e.message.slice(0, 160); }
+        out.push(row);
+        await new Promise((ok) => setTimeout(ok, 250));
+      }
+      const text = `Public.com bars for ${map.symbol}\n\n` + out.map((r) => `${r.agg.padEnd(16)} ${r.period.padEnd(10)} ${r.error ? 'ERROR ' + r.error
+        : `pre: ${r.preMarket}\n${''.padEnd(28)}regular: ${r.regularMarket}\n${''.padEnd(28)}after: ${r.afterMarket}`}`).join('\n');
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end(text);
     }
     if (p === '/api/public/search') return send(res, 200, await yfSearch(url.searchParams.get('q')));
     if (p === '/api/public/quotes') {
