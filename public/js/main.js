@@ -536,7 +536,7 @@ class ChartPane {
     this.bars = []; this.needFit = true;
     this.updateFuture();
     this.rebuildAll();
-    this.unsub = feed.subscribeChart(this.info, this.tf, { rth: S.rth }, (arr, kind) => { if (kind === 'reset' && this === active) hideToast(); this.onBars(arr, kind); });
+    this.unsub = feed.subscribeChart(this.info, this.tf, { rth: S.rth, clean: S.cleanPrints }, (arr, kind) => { if (kind === 'reset' && this === active) hideToast(); this.onBars(arr, kind); });
   }
 
   async loadSymbol(sym, fromSync = false) {
