@@ -2,6 +2,7 @@
 // - Serves the web UI and the Lightweight Charts library.
 // - Talks to tastytrade's REST API (OAuth2) to mint a DXLink quote token and resolve symbols.
 // - Without a tastytrade login, fetches free delayed prices from Yahoo Finance (see below).
+// - Optionally uses a Public.com API secret key for stocks, ETFs, indexes and crypto (see below).
 // - Credentials live ONLY in ./config.json (git-ignored) and never leave this machine
 //   except to api.tastyworks.com. The browser never sees the client secret or refresh token.
 // Read-only market data: no accounts, positions or orders are touched.
@@ -308,6 +309,246 @@ async function yfSearch(q) {
   return out.slice(0, 20);
 }
 
+// ---------------- Public.com (optional, personal API secret key) ----------------
+// With a Public.com API secret key saved (Settings, or config.json "public": { "secretKey": "..." })
+// and Public chosen as the data source, stocks, ETFs, indexes and crypto come from Public's API
+// (https://public.com/api/docs). Public has no futures, so futures symbols keep using the free
+// Yahoo data. Read-only: only market data endpoints are called (plus the account list, because
+// Public's quote endpoint needs an account id). The key never leaves this machine except to api.public.com.
+function pubConfig() {
+  const p = loadConfig().public || {};
+  const ok = (v) => typeof v === 'string' && v.trim() && !v.startsWith('PASTE_');
+  return { base: (p.apiBaseUrl || 'https://api.public.com').replace(/\/$/, ''), secret: ok(p.secretKey) ? p.secretKey.trim() : null };
+}
+function pubConfigured() { return !FORCE_DEMO && !!pubConfig().secret; }
+// Which source to use: 'auto' (tastytrade if logged in, else Public if a key is saved, else free), or a fixed one.
+function preferredSource() {
+  const v = String(loadConfig().preferredSource || 'auto').toLowerCase();
+  return ['tastytrade', 'public', 'free'].includes(v) ? v : 'auto';
+}
+function usePublic() {
+  const pref = preferredSource();
+  return pubConfigured() && (pref === 'public' || (pref === 'auto' && !isConfigured()));
+}
+
+let pubAccess = { token: null, exp: 0 };
+let pubAccount = null;
+let pubError = null;
+const PUB_TOKEN_MINUTES = 60;
+
+async function pubToken() {
+  if (pubAccess.token && Date.now() < pubAccess.exp) return pubAccess.token;
+  const c = pubConfig();
+  if (!c.secret) throw new Error('Public.com API key is not configured');
+  let r;
+  try {
+    r = await fetch(`${c.base}/userapiauthservice/personal/access-tokens`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', 'User-Agent': USER_AGENT },
+      body: JSON.stringify({ secret: c.secret, validityInMinutes: PUB_TOKEN_MINUTES }),
+      signal: AbortSignal.timeout(12000),
+    });
+  } catch (e) { throw new Error(`Could not reach Public.com (${e.cause?.code || e.name || e.message}). Check your internet connection.`); }
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok || !body.accessToken) {
+    throw new Error(`Public.com key was not accepted (${r.status}): ${body.message || body.error || JSON.stringify(body).slice(0, 200)}`);
+  }
+  pubAccess = { token: body.accessToken, exp: Date.now() + (PUB_TOKEN_MINUTES - 5) * 60000 };
+  return pubAccess.token;
+}
+
+async function pub(pathname, { method = 'GET', body, retry = true } = {}) {
+  const c = pubConfig();
+  const token = await pubToken();
+  let r;
+  try {
+    r = await fetch(c.base + pathname, {
+      method,
+      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', 'User-Agent': USER_AGENT, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(15000),
+    });
+  } catch (e) { throw new Error(`Could not reach Public.com (${e.cause?.code || e.name || e.message}).`); }
+  if (r.status === 401 && retry) { pubAccess = { token: null, exp: 0 }; return pub(pathname, { method, body, retry: false }); }
+  const out = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const err = new Error(`Public.com ${r.status}: ${out.message || out.error || JSON.stringify(out).slice(0, 200)}`);
+    err.status = r.status;
+    throw err;
+  }
+  return out;
+}
+
+async function pubAccountId() {
+  if (pubAccount) return pubAccount;
+  const out = await pub('/userapigateway/trading/account');
+  const acct = (out.accounts || []).find((a) => a.accountType === 'BROKERAGE') || (out.accounts || [])[0];
+  if (!acct?.accountId) throw new Error('Public.com: no account found for this API key');
+  pubAccount = acct.accountId;
+  return pubAccount;
+}
+
+// App symbol -> Public instrument. Futures aren't on Public: null (use Yahoo for those).
+const PUB_INDEXES = new Set(['SPX', 'NDX', 'DJI', 'DJX', 'RUT', 'VIX', 'XSP', 'COMP']);
+function pubMap(input) {
+  const sym = String(input || '').trim().toUpperCase();
+  if (!sym) throw new Error('empty symbol');
+  if (sym.startsWith('/') || /=F$/.test(sym)) return null;
+  const cr = /^([A-Z0-9]+)[/-](USD|USDT)$/.exec(sym);
+  if (cr) return { symbol: `${cr[1]}/USD`, pub: cr[1], type: 'CRYPTO', kind: 'crypto' };
+  if (sym.startsWith('^')) return { symbol: sym, pub: sym.slice(1), type: 'INDEX', kind: 'index' };
+  if (PUB_INDEXES.has(sym)) return { symbol: sym, pub: sym, type: 'INDEX', kind: 'index' };
+  return { symbol: sym, pub: sym, type: 'EQUITY', kind: 'equity' };
+}
+
+// App timeframe -> Public bar size and the periods to ask for, longest first (a shorter one is
+// tried when Public refuses a combination). group: build the bars from smaller ones.
+const PUB_TF = {
+  '1m': { agg: 'ONE_MINUTE', sec: 60, periods: ['WEEK', 'DAY'] },
+  '2m': { agg: 'ONE_MINUTE', sec: 120, periods: ['WEEK', 'DAY'], group: 'fixed' },
+  '5m': { agg: 'FIVE_MINUTES', sec: 300, periods: ['MONTH', 'WEEK', 'DAY'] },
+  '15m': { agg: 'FIFTEEN_MINUTES', sec: 900, periods: ['QUARTER', 'MONTH', 'WEEK'] },
+  '30m': { agg: 'THIRTY_MINUTES', sec: 1800, periods: ['QUARTER', 'MONTH', 'WEEK'] },
+  '1h': { agg: 'ONE_HOUR', sec: 3600, periods: ['YEAR', 'HALF_YEAR', 'QUARTER', 'MONTH'] },
+  '4h': { agg: 'ONE_HOUR', sec: 14400, periods: ['YEAR', 'HALF_YEAR', 'QUARTER'], group: 'session' },
+  D: { agg: 'ONE_DAY', sec: 86400, periods: ['FIVE_YEARS', 'YEAR'], daily: true, poll: 'MONTH' },
+  W: { agg: 'ONE_WEEK', sec: 604800, periods: ['TEN_YEARS', 'FIVE_YEARS', 'YEAR'], daily: true, poll: 'YEAR' },
+};
+const pubGood = new Map(); // "type|agg" -> period that worked
+
+// Public's bar timestamps are ISO strings. With a zone (Z / +hh:mm) they're exact. Without one, the
+// zone is worked out from the bars: if the regular session starts at 09:30 they are New York time.
+const nyParts = new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+function nyToUnix(y, mo, d, h, mi, s) {
+  const want = Date.UTC(y, mo - 1, d, h, mi, s);
+  let t = want;
+  for (let i = 0; i < 3; i++) {
+    const p = Object.fromEntries(nyParts.formatToParts(new Date(t)).map((x) => [x.type, x.value]));
+    const seen = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute, +p.second);
+    t += want - seen;
+  }
+  return Math.floor(t / 1000);
+}
+const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/;
+function pubTime(ts, naiveNy) {
+  if (typeof ts === 'number') return ts > 1e11 ? Math.floor(ts / 1000) : ts;
+  const m = ISO_RE.exec(String(ts || '').trim());
+  if (!m) { const t = Date.parse(ts); return isFinite(t) ? Math.floor(t / 1000) : NaN; }
+  if (m[7]) return Math.floor(Date.parse(ts) / 1000);
+  const [y, mo, d, h, mi, s] = [m[1], m[2], m[3], m[4] || 0, m[5] || 0, m[6] || 0].map(Number);
+  return naiveNy ? nyToUnix(y, mo, d, h, mi, s) : Date.UTC(y, mo - 1, d, h, mi, s) / 1000;
+}
+function pubDate(ts) { // trading date "Y-M-D" of a daily bar
+  const m = ISO_RE.exec(String(ts || '').trim());
+  if (m && !m[7]) return `${m[1]}-${m[2]}-${m[3]}`;
+  const t = typeof ts === 'number' ? pubTime(ts) : Math.floor(Date.parse(ts) / 1000);
+  return ymd(t, 'America/New_York');
+}
+
+async function pubFetchBars(map, tf, rth, polling) {
+  const toggle = rth ? 'REGULAR_HOURS' : 'REGULAR_AND_EXTENDED_HOURS';
+  const key = `${map.type}|${tf.agg}`;
+  let periods = polling ? [tf.poll || 'DAY'] : tf.periods;
+  if (!polling && pubGood.has(key)) periods = tf.periods.slice(tf.periods.indexOf(pubGood.get(key)));
+  let lastErr = null;
+  for (const period of periods) {
+    const q = map.type === 'EQUITY' ? `?tradingSessionToggle=${toggle}` : '';
+    try {
+      const out = await pub(`/userapigateway/historicdata/${map.type}/${encodeURIComponent(map.pub)}/${period}/${tf.agg}${q}`);
+      if (!polling) pubGood.set(key, period);
+      return out;
+    } catch (e) {
+      lastErr = e;
+      if (!(e.status >= 400 && e.status < 500) || e.status === 401 || e.status === 403 || e.status === 429) break;
+    }
+  }
+  throw lastErr || new Error('Public.com: no bars');
+}
+
+async function pubBars(appSymbol, tfId, opts = {}) {
+  const map = pubMap(appSymbol);
+  if (!map) return (await yfBars(appSymbol, tfId, opts)).bars; // futures: free data
+  const tf = PUB_TF[tfId] || PUB_TF['5m'];
+  const rth = !!opts.rth && map.kind === 'equity';
+  const polling = !!opts.since;
+  const out = await pubFetchBars(map, tf, rth, polling);
+  const sessions = rth ? ['regularMarket'] : ['preMarket', 'regularMarket', 'afterMarket'];
+  const raw = [];
+  for (const s of sessions) for (const b of out?.[s]?.bars || []) raw.push(b);
+  // zone of naive timestamps: New York if a regular-session bar starts at 09:30
+  const naiveNy = (out?.regularMarket?.bars || []).some((b) => /[T ]09:30(:00)?(\.0+)?$/.test(String(b.timestamp)));
+  let bars = [];
+  for (const b of raw) {
+    const o = Number(b.open), h = Number(b.high), l = Number(b.low), c = Number(b.close);
+    if (!isFinite(o) || !isFinite(c) || c <= 0) continue;
+    let t;
+    if (tf.daily) { const [y, mo, d] = pubDate(b.timestamp).split('-').map(Number); t = Date.UTC(y, mo - 1, d, 12) / 1000; }
+    else t = pubTime(b.timestamp, naiveNy);
+    if (!isFinite(t)) continue;
+    bars.push({ time: t, open: o, high: isFinite(h) ? h : Math.max(o, c), low: isFinite(l) ? l : Math.min(o, c), close: c, volume: Number(b.volume) || 0 });
+  }
+  const byTime = new Map();
+  for (const b of bars) {
+    const cur = byTime.get(b.time);
+    if (!cur) byTime.set(b.time, b);
+    else { cur.high = Math.max(cur.high, b.high); cur.low = Math.min(cur.low, b.low); cur.close = b.close; cur.volume += b.volume; }
+  }
+  bars = [...byTime.values()].sort((a, b) => a.time - b.time);
+  if (tf.group === 'session') bars = groupBars(bars, tf.sec, map.kind);
+  else if (tf.group === 'fixed') {
+    const g = []; let cur = null;
+    for (const b of bars) {
+      const start = Math.floor(b.time / tf.sec) * tf.sec;
+      if (!cur || cur.time !== start) { cur = { ...b, time: start }; g.push(cur); }
+      else { cur.high = Math.max(cur.high, b.high); cur.low = Math.min(cur.low, b.low); cur.close = b.close; cur.volume += b.volume; }
+    }
+    bars = g;
+  }
+  if (opts.since) { const s = Number(opts.since) - (tf.daily ? 14 * 86400 : 3 * tf.sec); bars = bars.filter((b) => b.time >= s); }
+  return bars;
+}
+
+const pubNames = new Map();
+async function pubResolve(sym) {
+  const map = pubMap(sym);
+  if (!map) return yfResolve(sym); // futures: free data
+  const q = (await pubQuotes([map.symbol]))[0];
+  if (!q || q.last == null) throw new Error(`Symbol not found on Public.com: ${map.symbol}`);
+  // Public's API has no company names, so take the name from Yahoo's search data when it can be reached.
+  let name = pubNames.get(map.symbol);
+  if (!name) {
+    try { const y = await yfResolve(map.symbol); name = y.name.replace(/\s*\(delayed[^)]*\)$/, ''); } catch { name = map.symbol; }
+    pubNames.set(map.symbol, name);
+  }
+  return { symbol: map.symbol, streamer: map.symbol, name, kind: map.kind };
+}
+
+// Quotes for many symbols in one request. Futures come from Yahoo.
+async function pubQuotes(syms) {
+  const maps = syms.map((s) => { try { return [s, pubMap(s)]; } catch { return [s, null]; } });
+  const fromPub = maps.filter(([, m]) => m);
+  const out = new Map();
+  if (fromPub.length) {
+    const acct = await pubAccountId();
+    for (let i = 0; i < fromPub.length; i += 50) {
+      const part = fromPub.slice(i, i + 50);
+      const res = await pub(`/userapigateway/marketdata/${encodeURIComponent(acct)}/quotes`, {
+        method: 'POST', body: { instruments: part.map(([, m]) => ({ symbol: m.pub, type: m.type })) },
+      });
+      for (const q of res.quotes || []) {
+        const hit = part.find(([, m]) => m.pub === q.instrument?.symbol && m.type === q.instrument?.type)
+          || part.find(([, m]) => m.pub === q.instrument?.symbol);
+        if (!hit || (q.outcome && q.outcome !== 'SUCCESS')) continue;
+        const n = (v) => (v == null || v === '' ? undefined : Number(v));
+        out.set(hit[0], { symbol: hit[0], last: n(q.last), bid: n(q.bid), ask: n(q.ask), volume: n(q.volume), prevClose: n(q.previousClose) });
+      }
+    }
+  }
+  const rest = maps.filter(([, m]) => !m).map(([s]) => s);
+  for (const s of rest) out.set(s, await yfQuote(s).catch(() => ({ symbol: s })));
+  return syms.map((s) => out.get(s) || { symbol: s });
+}
+
 // ---------------- Expected move: implied volatility ----------------
 // The Expected Move indicator asks for the market's implied volatility (IV) of a symbol:
 //  - tastytrade login: the ATM IV of every listed option expiration (market metrics). Futures use the
@@ -502,7 +743,29 @@ const server = http.createServer(async (req, res) => {
         try { level = (await getQuoteToken()).level; lastError = null; } catch (e) { lastError = e.message; }
       }
       const fallback = FORCE_DEMO || dataSource() === 'demo' ? 'demo' : 'free';
-      return send(res, 200, { mode: configured && !lastError ? 'live' : fallback, configured, forcedDemo: FORCE_DEMO, level, error: lastError });
+      const preferred = preferredSource();
+      const publicConfigured = pubConfigured();
+      let mode = configured && !lastError ? 'live' : fallback;
+      if (usePublic()) {
+        try { await pubAccountId(); pubError = null; mode = 'public'; } catch (e) { pubError = e.message; mode = fallback; }
+      } else if (preferred === 'free' && !FORCE_DEMO) mode = fallback;
+      else if (preferred === 'public' && !publicConfigured && !FORCE_DEMO) mode = fallback;
+      return send(res, 200, { mode, configured, forcedDemo: FORCE_DEMO, level, error: lastError, preferred, publicConfigured, publicError: usePublic() ? pubError : null });
+    }
+    if (p === '/api/public/bars') {
+      if (!pubConfigured()) return send(res, 400, { error: 'Public.com is not configured' });
+      const bars = await pubBars(url.searchParams.get('symbol'), url.searchParams.get('tf'), { since: url.searchParams.get('since'), rth: url.searchParams.get('rth') === '1' });
+      return send(res, 200, { bars });
+    }
+    if (p === '/api/public/resolve') {
+      if (!pubConfigured()) return send(res, 400, { error: 'Public.com is not configured' });
+      return send(res, 200, await pubResolve(url.searchParams.get('symbol')));
+    }
+    if (p === '/api/public/search') return send(res, 200, await yfSearch(url.searchParams.get('q')));
+    if (p === '/api/public/quotes') {
+      if (!pubConfigured()) return send(res, 400, { error: 'Public.com is not configured' });
+      const syms = (url.searchParams.get('symbols') || '').split(',').filter(Boolean).slice(0, 100);
+      return send(res, 200, await pubQuotes(syms));
     }
     if (p === '/api/free/bars') {
       const out = await yfBars(url.searchParams.get('symbol'), url.searchParams.get('tf'), { since: url.searchParams.get('since'), rth: url.searchParams.get('rth') === '1' });
@@ -536,6 +799,20 @@ const server = http.createServer(async (req, res) => {
       if (!sameOrigin(req)) return send(res, 403, { error: 'forbidden' });
       const body = await readBody(req);
       const cfg = loadConfig();
+      // Public.com key and the preferred data source
+      if (body.preferred !== undefined || body.publicSecret !== undefined || body.clearPublic) {
+        if (body.preferred !== undefined) cfg.preferredSource = ['tastytrade', 'public', 'free'].includes(body.preferred) ? body.preferred : 'auto';
+        cfg.public = cfg.public || {};
+        if (body.clearPublic) delete cfg.public.secretKey;
+        else if (body.publicSecret) cfg.public.secretKey = String(body.publicSecret).trim();
+        if (!Object.keys(cfg.public).length) delete cfg.public;
+        saveConfig(cfg);
+        pubAccess = { token: null, exp: 0 }; pubAccount = null; pubError = null;
+        if (usePublic()) {
+          try { await pubAccountId(); } catch (e) { pubError = e.message; return send(res, 200, { ok: false, error: e.message }); }
+        }
+        return send(res, 200, { ok: true });
+      }
       cfg.tastytrade = cfg.tastytrade || {};
       if (body.clear) { delete cfg.tastytrade.clientSecret; delete cfg.tastytrade.refreshToken; }
       else {
@@ -564,7 +841,8 @@ const PORT = Number(process.env.PORT) || loadConfig().port || 8787;
 server.listen(PORT, '127.0.0.1', () => {
   const ver = currentVersion();
   console.log(`\n  Charts ${ver ? ver + ' ' : ''}running at  http://localhost:${PORT}\n`);
-  console.log(isConfigured() ? '  Data: tastytrade (DXLink)\n'
+  console.log(usePublic() ? '  Data: Public.com (stocks, ETFs, indexes, crypto; futures from free Yahoo data)\n'
+    : isConfigured() && preferredSource() !== 'free' ? '  Data: tastytrade (DXLink)\n'
     : FORCE_DEMO || dataSource() === 'demo' ? '  Data: DEMO (generated prices)\n'
     : '  Data: free delayed prices from Yahoo Finance (futures about 10 minutes behind).\n  For real-time data, add a tastytrade login in the app under Settings.\n');
   console.log('  Keep this window open while you chart.');

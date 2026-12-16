@@ -106,6 +106,24 @@ never commit it or paste its contents anywhere public. The browser never receive
 the secret; the local server swaps it for short-lived tokens itself. The status bar at the bottom
 turns green and says "Live" when data is streaming (hover it for details).
 
+### Optional: Public.com data
+
+If you have a Public.com account, the app can use Public's API instead (an account with no money in it
+works for market data):
+
+1. In your Public.com account settings, create an **API secret key** ([Public's quickstart](https://public.com/api/docs/quickstart) shows where).
+2. In the chart app click the gear icon, paste it under **Public.com**, and press **Save and use Public.com**.
+
+Stocks, ETFs, indexes and crypto then come from Public; charts refresh every 5 seconds and the watchlist
+every 5 seconds. Public has no futures, so futures symbols keep using the free delayed Yahoo data. Settings →
+Data source → **Use** picks the source: *Automatic* (tastytrade if logged in, else Public.com if a key is
+saved, else free delayed data), or always tastytrade, Public.com or free data. The key is stored in
+`config.json` as `"public": { "secretKey": "..." }`, never reaches the browser, and is only sent to
+api.public.com, which turns it into a short-lived access token. Only market data is read; the app never
+places orders. Expected Move doesn't use Public yet: it uses tastytrade's IV if you are also logged in to
+tastytrade, else the free volatility indexes / historical volatility. Symbol search and company names come
+from Yahoo, as Public's API has no symbol search.
+
 Symbols: stocks/ETFs as usual (`AAPL`, `SPY`), futures with a slash for the front month (`/ES`, `/NQ`,
 `/CL`, `/GC`) or a specific contract (`/ESZ6`), crypto as `BTC/USD`.
 
@@ -161,7 +179,7 @@ downloads or installs anything by itself. Turn it off with `node server.js --no-
 
 ## Files
 
-- `server.js` — tiny local web server + tastytrade REST (OAuth token, quote token, symbol lookup) + free Yahoo Finance data
+- `server.js` — tiny local web server + tastytrade REST (OAuth token, quote token, symbol lookup) + free Yahoo Finance data + optional Public.com API (bars and quotes)
 - `public/js/datafeed.js` — DXLink websocket client (candles, quotes), the free delayed feed and the demo feed
 - `public/js/indicators.js` — indicator math and registry (add new ones here)
 - `public/js/profile.js` — volume profile / TPO math and drawing

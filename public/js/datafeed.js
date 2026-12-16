@@ -276,31 +276,32 @@ function decode(data, fieldsByType) {
 // Used when there is no tastytrade login. The server fetches the bars; this polls for the newest ones.
 const FREE_POLL_MS = 15000, FREE_POLL_DAILY_MS = 60000, FREE_QUOTE_MS = 20000;
 export class FreeFeed {
-  constructor() { this.mode = 'free'; this.onQuote = () => {}; this.onStatus = () => {}; this.subs = new Map(); this.quoteInfos = []; this.failures = 0; }
+  constructor() { this.mode = 'free'; this.api = '/api/free'; this.pollMs = FREE_POLL_MS; this.dailyPollMs = FREE_POLL_DAILY_MS; this.quoteMs = FREE_QUOTE_MS;
+    this.onQuote = () => {}; this.onStatus = () => {}; this.subs = new Map(); this.quoteInfos = []; this.failures = 0; }
   async init() {
     this.onStatus('connecting', 'Loading free delayed data…');
     const r = await fetch('/api/free/resolve?symbol=' + encodeURIComponent('/ES'));
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || 'Free data is not reachable');
     this.ok();
-    this.qTimer = setInterval(() => this.pollQuotes(), FREE_QUOTE_MS);
+    this.qTimer = setInterval(() => this.pollQuotes(), this.quoteMs);
   }
   ok() { this.failures = 0; this.onStatus('live', 'Free delayed data from Yahoo Finance: futures are about 10 minutes behind, stocks up to 15 minutes. Connect tastytrade in Settings for real-time data.', 'Delayed'); }
   fail(e) { if (++this.failures >= 2) this.onStatus('err', `Free data: ${e.message}`, 'Data error'); }
   async resolve(symbol) {
-    const r = await fetch('/api/free/resolve?symbol=' + encodeURIComponent(symbol));
+    const r = await fetch(this.api + '/resolve?symbol=' + encodeURIComponent(symbol));
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || 'Symbol not found');
     return j;
   }
   async search(q) {
-    const r = await fetch('/api/free/search?q=' + encodeURIComponent(q));
+    const r = await fetch(this.api + '/search?q=' + encodeURIComponent(q));
     return r.ok ? r.json() : [];
   }
   async bars(info, tf, rth, since) {
     const qs = new URLSearchParams({ symbol: info.symbol, tf: tf.id, rth: rth ? '1' : '0' });
     if (since) qs.set('since', since);
-    const r = await fetch('/api/free/bars?' + qs);
+    const r = await fetch(this.api + '/bars?' + qs);
     const j = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
     return j.bars || [];
@@ -340,7 +341,7 @@ export class FreeFeed {
     }
     this.schedule(st);
   }
-  schedule(st) { if (!st.dead) st.timer = setTimeout(() => this.poll(st), st.tf.sec >= 86400 ? FREE_POLL_DAILY_MS : FREE_POLL_MS); }
+  schedule(st) { if (!st.dead) st.timer = setTimeout(() => this.poll(st), st.tf.sec >= 86400 ? this.dailyPollMs : this.pollMs); }
   // Yahoo's newest intraday futures bars are provisional (open = high = low = close, no volume, some
   // minutes missing) and get filled in a few minutes later. So each poll asks for the last 30 minutes
   // again, adds bars that were missing, and redraws the chart when an earlier bar was corrected.
@@ -375,10 +376,28 @@ export class FreeFeed {
     const syms = [...new Set(this.quoteInfos.map((i) => i.symbol))];
     if (!syms.length) return;
     try {
-      const list = await fetch('/api/free/quotes?symbols=' + encodeURIComponent(syms.join(','))).then((r) => r.json());
+      const list = await fetch(this.api + '/quotes?symbols=' + encodeURIComponent(syms.join(','))).then((r) => r.json());
       for (const q of list || []) if (q && q.symbol && q.last != null) this.onQuote(q);
     } catch (e) { console.warn('free quotes', e); }
   }
+}
+
+// ======================= Public.com (API secret key, via the local server) =======================
+// Same polling design as the free feed, against /api/public/*: Public's API has bar history and
+// snapshot quotes. Stocks, ETFs, indexes and crypto come from Public; futures (which Public doesn't
+// have) are answered by the server from the free Yahoo data.
+export class PublicFeed extends FreeFeed {
+  constructor() { super(); this.mode = 'public'; this.api = '/api/public'; this.pollMs = 5000; this.dailyPollMs = 30000; this.quoteMs = 5000; }
+  async init() {
+    this.onStatus('connecting', 'Connecting to Public.com…');
+    const r = await fetch(this.api + '/resolve?symbol=SPY');
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || 'Public.com is not reachable');
+    this.ok();
+    this.qTimer = setInterval(() => this.pollQuotes(), this.quoteMs);
+  }
+  ok() { this.failures = 0; this.onStatus('live', 'Public.com market data (stocks, ETFs, indexes, crypto). Futures use free delayed Yahoo data, as Public has no futures.', 'Public.com'); }
+  fail(e) { if (++this.failures >= 2) this.onStatus('err', `Public.com: ${e.message}`, 'Data error'); }
 }
 
 // ======================= Demo feed (no credentials) =======================
