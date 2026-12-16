@@ -230,7 +230,9 @@ async function yfBars(appSymbol, tfId, opts = {}) {
     // Intraday: Yahoo stamps the newest point with the time of the latest price (e.g. 15:05:15), not the
     // start of its bar, so it would draw as an extra bar. Put it on its bar's start time.
     else { const step = tf.group ? 3600 : tf.sec; t = Math.floor(t / step) * step; }
-    bars.push({ time: t, open: o, high: h ?? Math.max(o, c), low: l ?? Math.min(o, c), close: c, volume: qd.volume?.[i] || 0 });
+    const b = { time: t, open: o, high: h ?? Math.max(o, c), low: l ?? Math.min(o, c), close: c, volume: qd.volume?.[i] || 0 };
+    if (!tf.daily && map.kind === 'equity') { const m = nyMinuteOfDay(ts[i]); if (m < 570 || m >= 960) b.ext = true; } // pre-market / after-hours
+    bars.push(b);
   }
   // Two points for the same bar (the latest price on top of its bar, or today's daily bar twice): merge them.
   const byTime = new Map();
@@ -241,6 +243,8 @@ async function yfBars(appSymbol, tfId, opts = {}) {
     cur.high = Math.max(cur.high, b.high); cur.low = Math.min(cur.low, b.low); cur.close = b.close; cur.volume = Math.max(cur.volume, b.volume);
   }
   bars = [...byTime.values()].sort((a, b) => a.time - b.time);
+  if (opts.clean && !tf.daily && map.kind === 'equity' && pre === 'true') bars = trimExtWicks(bars);
+  for (const b of bars) delete b.ext;
   if (tf.group) bars = groupBars(opts.clean ? cleanStray(bars) : bars, tf.sec, map.kind);
   return { bars, meta: res.meta || {}, map };
 }
@@ -266,6 +270,27 @@ function cleanStray(bars) {
     if (!ok(low)) low = Math.min(open, close);
     high = Math.max(high, open, close); low = Math.min(low, open, close);
     out[i] = { ...b, open, high, low, close };
+  }
+  return out;
+}
+
+// Yahoo's pre-market / after-hours bars for stocks often carry long wicks from odd-lot or late trades
+// (seen on NVDA 1h: 5-10% wicks on thin hours) that are too short for cleanStray to call stray. With the
+// "Hide stray late prints" setting on, an extended-hours wick may reach at most 2 typical bar ranges
+// beyond its candle body (typical = median range of the 20 bars around it).
+function trimExtWicks(bars) {
+  const out = bars.slice(), W = 10;
+  const med = (a) => { if (!a.length) return 0; a.sort((x, y) => x - y); return a[a.length >> 1]; };
+  for (let i = 0; i < bars.length; i++) {
+    const b = bars[i];
+    if (!b.ext) continue; // regular session
+    const nb = [];
+    for (let j = Math.max(0, i - W); j <= Math.min(bars.length - 1, i + W); j++) if (j !== i) nb.push(bars[j].high - bars[j].low);
+    if (nb.length < 6) continue;
+    const lim = 2 * Math.max(med(nb), Math.abs(b.close) * 0.0004);
+    const top = Math.max(b.open, b.close), bot = Math.min(b.open, b.close);
+    if (b.high > top + lim || b.low < bot - lim) out[i] = { ...b, high: Math.min(b.high, top + lim), low: Math.max(b.low, bot - lim) };
+    else out[i] = { ...b };
   }
   return out;
 }
