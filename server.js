@@ -498,7 +498,8 @@ function pubDate(ts) { // trading date "Y-M-D" of a daily bar
 }
 
 async function pubFetchBars(map, tf, rth, polling, only) {
-  const toggle = rth ? 'REGULAR_HOURS' : 'REGULAR_AND_EXTENDED_HOURS';
+  // ALL_SESSIONS adds the overnight session (8 PM to 4 AM New York) that tastytrade also shows.
+  const toggle = rth ? 'REGULAR_HOURS' : 'ALL_SESSIONS';
   const key = `${map.type}|${tf.agg}|${tf.periods.join()}`;
   let periods = only ? [only] : polling ? [tf.poll || 'DAY'] : tf.periods;
   if (!polling && !only && pubGood.has(key)) periods = tf.periods.slice(Math.max(0, tf.periods.indexOf(pubGood.get(key))));
@@ -534,7 +535,7 @@ async function pubBars(appSymbol, tfId, opts = {}) {
     if (today && hist?.length) { out = today; history = hist; }
     else out = await pubFetchBars(map, tf, rth, false);
   } else out = await pubFetchBars(map, tf, rth, polling);
-  const sessions = rth ? ['regularMarket'] : ['preMarket', 'regularMarket', 'afterMarket'];
+  const sessions = rth ? ['regularMarket'] : ['preMarketOvernight', 'preMarket', 'regularMarket', 'afterMarket', 'postMarketOvernight'];
   const raw = [];
   for (const s of sessions) for (const b of out?.[s]?.bars || []) raw.push(b);
   // zone of naive timestamps: New York if a regular-session bar starts at 09:30
