@@ -454,15 +454,18 @@ function pubMap(input) {
 // App timeframe -> Public bar size and the periods to ask for, longest first (a shorter one is
 // tried when Public refuses a combination). group: build the bars from smaller ones.
 const PUB_TF = {
-// Public's limits (checked 2026-12-16): 1m only DAY; 5m, 15m, 30m up to WEEK; 1h up to MONTH. So intraday
-// charts take today's bars from Public and older history from the free Yahoo data (see pubBars).
-  '1m': { agg: 'ONE_MINUTE', sec: 60, periods: ['DAY'] },
-  '2m': { agg: 'ONE_MINUTE', sec: 120, periods: ['DAY'], group: 'fixed' },
-  '5m': { agg: 'FIVE_MINUTES', sec: 300, periods: ['WEEK', 'DAY'] },
-  '15m': { agg: 'FIFTEEN_MINUTES', sec: 900, periods: ['WEEK', 'DAY'] },
-  '30m': { agg: 'THIRTY_MINUTES', sec: 1800, periods: ['WEEK', 'DAY'] },
-  '1h': { agg: 'ONE_HOUR', sec: 3600, periods: ['MONTH', 'WEEK', 'DAY'] },
-  '4h': { agg: 'ONE_HOUR', sec: 14400, periods: ['MONTH', 'WEEK', 'DAY'], group: 'session' },
+// Public's limits (checked 2026-12-16, confirmed by Public): 1m only today (DAY); 5m-30m the last WEEK;
+// 1h the last MONTH. Overnight bars (ALL_SESSIONS) only on DAY and WEEK. So intraday charts take the
+// most recent bars from Public (recent: DAY or WEEK, with overnight), the bars saved from earlier runs
+// (see the bar cache below), and older history from the free Yahoo data (see pubBars).
+// keepDays: how long the bar cache keeps bars of this size.
+  '1m': { agg: 'ONE_MINUTE', sec: 60, periods: ['DAY'], recent: 'DAY', keepDays: 30 },
+  '2m': { agg: 'ONE_MINUTE', sec: 120, periods: ['DAY'], group: 'fixed', recent: 'DAY', keepDays: 30 },
+  '5m': { agg: 'FIVE_MINUTES', sec: 300, periods: ['WEEK', 'DAY'], recent: 'WEEK', keepDays: 365 },
+  '15m': { agg: 'FIFTEEN_MINUTES', sec: 900, periods: ['WEEK', 'DAY'], recent: 'WEEK', keepDays: 730 },
+  '30m': { agg: 'THIRTY_MINUTES', sec: 1800, periods: ['WEEK', 'DAY'], recent: 'WEEK', keepDays: 730 },
+  '1h': { agg: 'ONE_HOUR', sec: 3600, periods: ['MONTH', 'WEEK', 'DAY'], recent: 'WEEK', keepDays: 1825 },
+  '4h': { agg: 'ONE_HOUR', sec: 14400, periods: ['MONTH', 'WEEK', 'DAY'], group: 'session', recent: 'WEEK', keepDays: 1825 },
   D: { agg: 'ONE_DAY', sec: 86400, periods: ['FIVE_YEARS', 'YEAR'], daily: true, poll: 'MONTH' },
   W: { agg: 'ONE_WEEK', sec: 604800, periods: ['TEN_YEARS', 'FIVE_YEARS', 'YEAR'], daily: true, poll: 'YEAR' },
 };
@@ -518,18 +521,61 @@ async function pubFetchBars(map, tf, rth, polling, only) {
   throw lastErr || new Error('Public.com: no bars');
 }
 
+// ---- Public bar cache ----
+// Public only serves a day or a week of small bars, so every intraday bar the app gets from Public is
+// also saved on this computer (cache/public/, one file per symbol, bar size and session setting), and
+// charts get those older bars back later. History (with overnight bars) grows for the symbols you chart
+// while the app runs. Delete the cache folder to reset it.
+const CACHE_DIR = path.join(ROOT, 'cache', 'public');
+const barCache = new Map(); // key -> { bars: Map(time -> bar), dirty, savedAt }
+function cacheFile(key) { return path.join(CACHE_DIR, key.replace(/[^A-Za-z0-9_.-]/g, '_') + '.json'); }
+function cacheGet(key) {
+  let c = barCache.get(key);
+  if (!c) {
+    c = { bars: new Map(), dirty: false, savedAt: 0 };
+    try {
+      for (const [t, o, h, l, cl, v] of JSON.parse(fs.readFileSync(cacheFile(key), 'utf8'))) c.bars.set(t, { time: t, open: o, high: h, low: l, close: cl, volume: v });
+    } catch { /* no cache yet */ }
+    barCache.set(key, c);
+  }
+  return c;
+}
+function cachePut(key, bars, keepDays) {
+  const c = cacheGet(key);
+  for (const b of bars) c.bars.set(b.time, { ...b });
+  const cut = Date.now() / 1000 - keepDays * 86400;
+  for (const t of c.bars.keys()) if (t < cut) c.bars.delete(t);
+  c.dirty = true;
+  if (Date.now() - c.savedAt > 60000) cacheSave(key);
+}
+function cacheSave(key, sync = false) {
+  const c = barCache.get(key);
+  if (!c || !c.dirty) return;
+  c.dirty = false; c.savedAt = Date.now();
+  const rows = [...c.bars.values()].sort((a, b) => a.time - b.time).map((b) => [b.time, b.open, b.high, b.low, b.close, b.volume]);
+  if (sync) { try { fs.mkdirSync(CACHE_DIR, { recursive: true }); fs.writeFileSync(cacheFile(key), JSON.stringify(rows)); } catch { /* ignore */ } return; }
+  fs.mkdir(CACHE_DIR, { recursive: true }, (err) => {
+    if (err) return;
+    const file = cacheFile(key), tmp = file + '.tmp';
+    fs.writeFile(tmp, JSON.stringify(rows), (e) => { if (!e) fs.rename(tmp, file, () => {}); });
+  });
+}
+function cacheSaveAll(sync = false) { for (const key of barCache.keys()) cacheSave(key, sync); }
+setInterval(cacheSaveAll, 60000).unref();
+
 async function pubBars(appSymbol, tfId, opts = {}) {
   const map = pubMap(appSymbol);
   if (!map) return (await yfBars(appSymbol, tfId, opts)).bars; // futures: free data
   const tf = PUB_TF[tfId] || PUB_TF['5m'];
   const rth = !!opts.rth && map.kind === 'equity';
   const polling = !!opts.since;
-  // Intraday: today's bars (with pre-market and after-hours) from Public, everything before them from the
-  // free Yahoo data, which has weeks of history. Without Yahoo, as much as Public gives.
+  // Intraday: the most recent bars (with pre-market, after-hours and overnight) from Public, then the
+  // bars cached from earlier runs, then the free Yahoo data, which has weeks of history. Without Yahoo,
+  // as much as Public gives.
   let out, history = null;
   if (!tf.daily && !polling) {
     const [today, hist] = await Promise.all([
-      pubFetchBars(map, tf, rth, false, 'DAY').catch(() => null),
+      pubFetchBars(map, tf, rth, false, tf.recent).catch(() => (tf.recent !== 'DAY' ? pubFetchBars(map, tf, rth, false, 'DAY').catch(() => null) : null)),
       yfBars(appSymbol, tfId, { rth: opts.rth, clean: opts.clean }).then((r) => r.bars).catch(() => null),
     ]);
     if (today && hist?.length) { out = today; history = hist; }
@@ -557,6 +603,15 @@ async function pubBars(appSymbol, tfId, opts = {}) {
     else { cur.high = Math.max(cur.high, b.high); cur.low = Math.min(cur.low, b.low); cur.close = b.close; cur.volume += b.volume; }
   }
   bars = [...byTime.values()].sort((a, b) => a.time - b.time);
+  if (!tf.daily && bars.length) {
+    const key = `${map.type}_${map.pub}_${tf.agg}_${rth ? 'rth' : 'all'}`;
+    // the newest bar may still be forming: cache everything but it
+    cachePut(key, bars.slice(0, -1), tf.keepDays);
+    if (!polling) {
+      const first = bars[0].time;
+      bars = [...cacheGet(key).bars.values()].filter((b) => b.time < first).sort((a, b) => a.time - b.time).concat(bars);
+    }
+  }
   if (tf.group === 'session') bars = groupBars(opts.clean ? cleanStray(bars) : bars, tf.sec, map.kind);
   else if (tf.group === 'fixed') {
     const g = []; let cur = null;
@@ -940,4 +995,4 @@ server.listen(PORT, '127.0.0.1', () => {
   console.log('  Keep this window open while you chart.');
   console.log('  To stop the app: close this window, or press Ctrl+C here (answer Y if asked "Terminate batch job").\n');
 });
-process.on('SIGINT', () => { console.log('\n  Charts stopped. You can close this window.\n'); process.exit(0); });
+process.on('SIGINT', () => { cacheSaveAll(true); console.log('\n  Charts stopped. You can close this window.\n'); process.exit(0); });

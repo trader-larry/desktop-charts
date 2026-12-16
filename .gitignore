@@ -10,3 +10,6 @@ Thumbs.db
 # Written into release zips only (see .github/workflows/release.yml)
 VERSION
 node/
+
+# Public.com bar cache (see server.js)
+cache/
