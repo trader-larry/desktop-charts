@@ -404,13 +404,15 @@ function pubMap(input) {
 // App timeframe -> Public bar size and the periods to ask for, longest first (a shorter one is
 // tried when Public refuses a combination). group: build the bars from smaller ones.
 const PUB_TF = {
-  '1m': { agg: 'ONE_MINUTE', sec: 60, periods: ['WEEK', 'DAY'] },
-  '2m': { agg: 'ONE_MINUTE', sec: 120, periods: ['WEEK', 'DAY'], group: 'fixed' },
-  '5m': { agg: 'FIVE_MINUTES', sec: 300, periods: ['MONTH', 'WEEK', 'DAY'] },
-  '15m': { agg: 'FIFTEEN_MINUTES', sec: 900, periods: ['QUARTER', 'MONTH', 'WEEK'] },
-  '30m': { agg: 'THIRTY_MINUTES', sec: 1800, periods: ['QUARTER', 'MONTH', 'WEEK'] },
-  '1h': { agg: 'ONE_HOUR', sec: 3600, periods: ['YEAR', 'HALF_YEAR', 'QUARTER', 'MONTH'] },
-  '4h': { agg: 'ONE_HOUR', sec: 14400, periods: ['YEAR', 'HALF_YEAR', 'QUARTER', 'MONTH', 'WEEK'], group: 'session' },
+// Public's limits (checked 2026-12-16): 1m only DAY; 5m, 15m, 30m up to WEEK; 1h up to MONTH. So intraday
+// charts take today's bars from Public and older history from the free Yahoo data (see pubBars).
+  '1m': { agg: 'ONE_MINUTE', sec: 60, periods: ['DAY'] },
+  '2m': { agg: 'ONE_MINUTE', sec: 120, periods: ['DAY'], group: 'fixed' },
+  '5m': { agg: 'FIVE_MINUTES', sec: 300, periods: ['WEEK', 'DAY'] },
+  '15m': { agg: 'FIFTEEN_MINUTES', sec: 900, periods: ['WEEK', 'DAY'] },
+  '30m': { agg: 'THIRTY_MINUTES', sec: 1800, periods: ['WEEK', 'DAY'] },
+  '1h': { agg: 'ONE_HOUR', sec: 3600, periods: ['MONTH', 'WEEK', 'DAY'] },
+  '4h': { agg: 'ONE_HOUR', sec: 14400, periods: ['MONTH', 'WEEK', 'DAY'], group: 'session' },
   D: { agg: 'ONE_DAY', sec: 86400, periods: ['FIVE_YEARS', 'YEAR'], daily: true, poll: 'MONTH' },
   W: { agg: 'ONE_WEEK', sec: 604800, periods: ['TEN_YEARS', 'FIVE_YEARS', 'YEAR'], daily: true, poll: 'YEAR' },
 };
@@ -445,17 +447,17 @@ function pubDate(ts) { // trading date "Y-M-D" of a daily bar
   return ymd(t, 'America/New_York');
 }
 
-async function pubFetchBars(map, tf, rth, polling) {
+async function pubFetchBars(map, tf, rth, polling, only) {
   const toggle = rth ? 'REGULAR_HOURS' : 'REGULAR_AND_EXTENDED_HOURS';
   const key = `${map.type}|${tf.agg}|${tf.periods.join()}`;
-  let periods = polling ? [tf.poll || 'DAY'] : tf.periods;
-  if (!polling && pubGood.has(key)) periods = tf.periods.slice(Math.max(0, tf.periods.indexOf(pubGood.get(key))));
+  let periods = only ? [only] : polling ? [tf.poll || 'DAY'] : tf.periods;
+  if (!polling && !only && pubGood.has(key)) periods = tf.periods.slice(Math.max(0, tf.periods.indexOf(pubGood.get(key))));
   let lastErr = null;
   for (const period of periods) {
     const q = map.type === 'EQUITY' ? `?tradingSessionToggle=${toggle}` : '';
     try {
       const out = await pub(`/userapigateway/historicdata/${map.type}/${encodeURIComponent(map.pub)}/${period}/${tf.agg}${q}`);
-      if (!polling) pubGood.set(key, period);
+      if (!polling && !only) pubGood.set(key, period);
       return out;
     } catch (e) {
       lastErr = e;
@@ -471,7 +473,17 @@ async function pubBars(appSymbol, tfId, opts = {}) {
   const tf = PUB_TF[tfId] || PUB_TF['5m'];
   const rth = !!opts.rth && map.kind === 'equity';
   const polling = !!opts.since;
-  const out = await pubFetchBars(map, tf, rth, polling);
+  // Intraday: today's bars (with pre-market and after-hours) from Public, everything before them from the
+  // free Yahoo data, which has weeks of history. Without Yahoo, as much as Public gives.
+  let out, history = null;
+  if (!tf.daily && !polling) {
+    const [today, hist] = await Promise.all([
+      pubFetchBars(map, tf, rth, false, 'DAY').catch(() => null),
+      yfBars(appSymbol, tfId, { rth: opts.rth }).then((r) => r.bars).catch(() => null),
+    ]);
+    if (today && hist?.length) { out = today; history = hist; }
+    else out = await pubFetchBars(map, tf, rth, false);
+  } else out = await pubFetchBars(map, tf, rth, polling);
   const sessions = rth ? ['regularMarket'] : ['preMarket', 'regularMarket', 'afterMarket'];
   const raw = [];
   for (const s of sessions) for (const b of out?.[s]?.bars || []) raw.push(b);
@@ -503,6 +515,10 @@ async function pubBars(appSymbol, tfId, opts = {}) {
       else { cur.high = Math.max(cur.high, b.high); cur.low = Math.min(cur.low, b.low); cur.close = b.close; cur.volume += b.volume; }
     }
     bars = g;
+  }
+  if (history) {
+    const first = bars.length ? bars[0].time : Infinity;
+    bars = history.filter((b) => b.time < first).concat(bars);
   }
   if (opts.since) { const s = Number(opts.since) - (tf.daily ? 14 * 86400 : 3 * tf.sec); bars = bars.filter((b) => b.time >= s); }
   return bars;
