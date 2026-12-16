@@ -157,8 +157,23 @@
   <div id="setModal" class="modal hidden narrow" role="dialog" aria-label="Settings">
     <div class="modal-head"><h2>Settings</h2><button class="x" data-close>×</button></div>
     <div class="set-body">
-      <h3>Data connection (tastytrade, optional)</h3>
+      <h3>Data source</h3>
       <p id="connInfo" class="muted"></p>
+      <label>Use<select id="cfgSource">
+        <option value="auto">Automatic (tastytrade if logged in, else Public.com if a key is saved, else free delayed)</option>
+        <option value="tastytrade">tastytrade</option>
+        <option value="public">Public.com</option>
+        <option value="free">Free delayed data (Yahoo Finance)</option>
+      </select></label>
+      <h3>Public.com (optional)</h3>
+      <p class="muted">Paste an API secret key that you create in your Public.com account settings
+        (<a href="https://public.com/api/docs/quickstart" target="_blank" rel="noopener">Public's quickstart</a> shows where).
+        Public has stocks, ETFs, indexes and crypto, but no futures: futures keep using free delayed data.
+        The key is saved only in <code>config.json</code> on this computer and is never sent to the browser.</p>
+      <label>API secret key<input id="cfgPubSecret" type="password" autocomplete="off" placeholder="leave blank to keep current" /></label>
+      <div class="row-btns"><button class="btn primary" id="cfgPubSave">Save and use Public.com</button><button class="btn" id="cfgPubClear">Remove key</button></div>
+      <p id="cfgPubMsg" class="muted"></p>
+      <h3>tastytrade (optional)</h3>
       <p class="muted">Paste the client secret and refresh token from your tastytrade personal OAuth app
         (tastytrade.com → My Profile → API → OAuth Applications → Manage → Create Grant).
         They are saved only in <code>config.json</code> next to the app on this computer, and are never sent to the browser.</p>

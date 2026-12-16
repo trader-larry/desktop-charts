@@ -1,7 +1,7 @@
 import { createChartEx, defaultHorzScaleBehavior, createTextWatermark, CandlestickSeries, BarSeries, LineSeries, AreaSeries, CrosshairMode, LineStyle } from '/vendor/lightweight-charts.mjs';
 import { symbolKind, theme, ink } from './util.js';
 import { TIMEFRAMES, tfById, ICONS, hydrateIcons, $, $$, el, uid, fmtPrice, decimalsFor, fmtVol, TZ_CHOICES, fmtTick, fmtCrosshair, sessionKeyFn, parts, cleanPrints, futureTimes, fillTickWeights } from './util.js';
-import { TastyFeed, FreeFeed, DemoFeed } from './datafeed.js';
+import { TastyFeed, FreeFeed, PublicFeed, DemoFeed } from './datafeed.js';
 import { INDICATORS, CATEGORIES, defaults } from './indicators.js';
 import { Drawings, DRAW_TOOLS, SPECIAL_TOOLS, DRAW_COLORS, STYLED_TYPES, LABEL_TYPES, hasPriceLabel, LINE_STYLES, LINE_WIDTHS, dashFor } from './drawings.js';
 
@@ -1774,7 +1774,10 @@ async function openSettings() {
   openModal('#setModal');
   $('#cfgMsg').textContent = '';
   const st = await fetch('/api/status').then((r) => r.json()).catch(() => ({}));
-  $('#connInfo').textContent = st.forcedDemo ? 'Started with --demo: using demo data.' : st.mode === 'live' ? `Connected (data level: ${st.level || 'api'}).` : st.configured ? `Credentials saved but connection failed: ${st.error || 'unknown error'}` : st.mode === 'free' ? 'Not connected. Using free delayed data from Yahoo Finance (futures about 10 minutes behind). Add a tastytrade login below for real-time data; it is optional.' : 'Not connected. Using demo data.';
+  $('#cfgPubMsg').textContent = '';
+  $('#cfgSource').value = st.preferred || 'auto';
+  $('#cfgPubSecret').placeholder = st.publicConfigured ? 'key saved (leave blank to keep it)' : 'paste your Public.com API secret key';
+  $('#connInfo').textContent = st.forcedDemo ? 'Started with --demo: using demo data.' : st.mode === 'public' ? 'Using Public.com (futures from free delayed data).' : st.publicError ? `Public.com connection failed: ${st.publicError}` : st.preferred === 'public' && !st.publicConfigured ? 'Public.com is chosen but no key is saved yet: paste one below. Using free delayed data for now.' : st.preferred === 'free' ? 'Using free delayed data from Yahoo Finance (chosen below).' : st.mode === 'live' ? `Connected (data level: ${st.level || 'api'}).` : st.configured ? `Credentials saved but connection failed: ${st.error || 'unknown error'}` : st.mode === 'free' ? 'Not connected. Using free delayed data from Yahoo Finance (futures about 10 minutes behind). Add a tastytrade login below for real-time data; it is optional.' : 'Not connected. Using demo data.';
   $('#tzSelect').value = S.tz; $('#optRth').checked = S.rth; $('#optGrid').checked = S.grid; $('#optBg').value = chartBgColor(); $('#optThemeBg').checked = S.themeBg; $('#optTheme').value = S.theme; fillMargins(); $('#optShade').checked = S.shadeEth; $('#optClean').checked = S.cleanPrints; $('#optWatermark').checked = S.watermark;
 }
 $('#settingsBtn').addEventListener('click', openSettings);
@@ -1839,6 +1842,24 @@ $('#cfgSave').addEventListener('click', async () => {
   if (r.ok) { $('#cfgMsg').textContent = 'Connected. Reloading…'; setTimeout(() => location.reload(), 700); }
   else $('#cfgMsg').textContent = 'Failed: ' + (r.error || 'unknown error');
 });
+// Public.com key and the preferred data source
+async function postPublic(body, msg) {
+  $('#cfgPubMsg').textContent = msg;
+  const r = await fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((r) => r.json()).catch((e) => ({ error: e.message }));
+  $('#cfgPubSecret').value = '';
+  if (r.ok) { $('#cfgPubMsg').textContent = 'Saved. Reloading…'; setTimeout(() => location.reload(), 700); }
+  else $('#cfgPubMsg').textContent = 'Failed: ' + (r.error || 'unknown error');
+}
+$('#cfgPubSave').addEventListener('click', () => {
+  const body = { preferred: 'public' };
+  if ($('#cfgPubSecret').value) body.publicSecret = $('#cfgPubSecret').value;
+  postPublic(body, 'Connecting to Public.com…');
+});
+$('#cfgPubClear').addEventListener('click', () => {
+  if (!confirm('Remove the saved Public.com API key from config.json?')) return;
+  postPublic({ clearPublic: true, preferred: $('#cfgSource').value === 'public' ? 'auto' : $('#cfgSource').value }, 'Removing…');
+});
+$('#cfgSource').addEventListener('change', (e) => postPublic({ preferred: e.target.value }, 'Switching data source…'));
 $('#cfgClear').addEventListener('click', async () => {
   if (!confirm('Remove the saved tastytrade credentials from config.json?')) return;
   await fetch('/api/config', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ clear: true }) });
@@ -1905,15 +1926,20 @@ async function boot() {
   renderStatus();
   let status = {};
   try { status = await fetch('/api/status').then((r) => r.json()); } catch {}
+  if (status.mode === 'public') {
+    feed = new PublicFeed(); feed.onStatus = setConn;
+    try { await feed.init(); } catch (e) { console.error(e); feed = null; status.publicError = e.message; }
+  }
   if (status.mode === 'live') {
     feed = new TastyFeed(); feed.onStatus = setConn;
     try { await feed.init(); } catch (e) { console.error(e); feed = null; }
   }
   // No tastytrade login (or it failed): free delayed data, or demo data if that can't be reached.
-  if (!feed && (status.mode === 'free' || (status.configured && status.error && !status.forcedDemo))) {
+  if (!feed && (status.mode === 'free' || status.mode === 'public' || (status.configured && status.error && !status.forcedDemo))) {
     feed = new FreeFeed(); feed.onStatus = setConn;
     try { await feed.init(); } catch (e) { console.error(e); feed = null; }
-    if (feed && status.configured && status.error) setConn('err', `tastytrade login failed, showing free delayed data: ${status.error}`, 'Delayed (login failed)');
+    if (feed && status.publicError) setConn('err', `Public.com connection failed, showing free delayed data: ${status.publicError}`, 'Delayed (Public failed)');
+    else if (feed && status.configured && status.error && status.preferred !== 'free' && status.preferred !== 'public') setConn('err', `tastytrade login failed, showing free delayed data: ${status.error}`, 'Delayed (login failed)');
   }
   if (!feed) {
     feed = new DemoFeed(); feed.onStatus = setConn; await feed.init();
