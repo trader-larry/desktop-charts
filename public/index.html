@@ -140,9 +140,17 @@
   <div id="drawModal" class="modal hidden narrow" role="dialog" aria-label="Drawing settings">
     <div class="modal-head"><h2 id="drawTitle">Line settings</h2><button class="x" data-close>×</button></div>
     <form id="drawForm" class="set-body">
+      <div id="dwTextBox" class="hidden">
+        <label>Text<textarea id="dwText" rows="3" spellcheck="false"></textarea></label>
+        <div class="dw-3">
+          <label>Font size<select id="dwSize"></select></label>
+          <label class="row" id="dwWrapRow"><input id="dwWrap" type="checkbox" /> Wrap text</label>
+          <label id="dwWrapWRow">Wrap width (px)<input id="dwWrapW" type="number" min="40" max="2000" step="10" /></label>
+        </div>
+      </div>
       <div class="dw-3">
         <label id="dwStyleRow">Line style<select id="dwStyle"></select></label>
-        <label>Thickness<select id="dwWidth"></select></label>
+        <label id="dwWidthRow">Thickness<select id="dwWidth"></select></label>
         <label>Colour<input id="dwColor" type="color" /></label>
       </div>
       <label class="row" id="dwLabelRow"><input id="dwLabel" type="checkbox" /> Price label (show the price on the price axis)</label>
@@ -152,7 +160,7 @@
       <p class="muted" id="dwTz"></p>
       <button type="submit" hidden></button>
     </form>
-    <div class="modal-foot"><button class="btn" id="drawDef" title="Save this style (colour, thickness, line style, price label, 50% line) and use it for every new drawing of this kind">Save as default</button><button class="btn" id="drawReset" title="Fill in the saved default style">Reset to default</button><span class="spacer"></span><button class="btn" data-close>Cancel</button><button class="btn primary" id="drawOk">Save</button></div>
+    <div class="modal-foot"><button class="btn" id="drawDef" title="Save this style (colour, thickness, line style, price label, 50% line, text size and wrap) and use it for every new drawing of this kind">Save as default</button><button class="btn" id="drawReset" title="Fill in the saved default style">Reset to default</button><span class="spacer"></span><button class="btn" data-close>Cancel</button><button class="btn primary" id="drawOk">Save</button></div>
   </div>
   <div id="ctxMenu" class="ctx-menu"></div>
 

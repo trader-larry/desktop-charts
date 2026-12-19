@@ -4,7 +4,7 @@ import { TIMEFRAMES, tfById, ICONS, hydrateIcons, $, $$, el, uid, fmtPrice, deci
 import { TastyFeed, FreeFeed, PublicFeed, DemoFeed } from './datafeed.js';
 import { INDICATORS, CATEGORIES, defaults } from './indicators.js';
 import { initScanner } from './scanner.js';
-import { Drawings, DRAW_TOOLS, SPECIAL_TOOLS, DRAW_COLORS, STYLED_TYPES, LABEL_TYPES, hasPriceLabel, LINE_STYLES, LINE_WIDTHS, dashFor } from './drawings.js';
+import { Drawings, DRAW_TOOLS, SPECIAL_TOOLS, DRAW_COLORS, STYLED_TYPES, LABEL_TYPES, hasPriceLabel, LINE_STYLES, LINE_WIDTHS, TEXT_SIZES, dashFor } from './drawings.js';
 
 // ===================== layouts =====================
 // Each layout is a list of chart rectangles [x, y, w, h] in fractions of the chart area.
@@ -715,9 +715,10 @@ class ChartPane {
       bar.append(el('button', { class: 'tb-btn small' + (on ? ' on' : ''), title: on ? 'Price label on the price axis is shown. Click to hide it' : 'Price label is hidden. Click to show it on the price axis',
         onclick: () => { dr.updateSelected({ priceLabel: !on }); this.renderDrawBar(dr.selected()); } }, 'Price label'));
     }
-    bar.append(el('button', { class: 'tb-btn small', title: 'Line thickness (click to change)', onclick: () => { dr.updateSelected({ width: LINE_WIDTHS[(LINE_WIDTHS.indexOf(w) + 1) % LINE_WIDTHS.length] }); this.renderDrawBar(dr.selected()); } }, `${w}px`));
+    if (d.type === 'text') bar.append(el('button', { class: 'tb-btn small' + (d.wrap ? ' on' : ''), title: d.wrap ? `Text wraps at ${d.wrapWidth || 200}px. Click to turn wrap off (set the width in settings)` : 'Wrap long text onto several lines (set the width in settings)', onclick: () => { dr.updateSelected({ wrap: !d.wrap }); this.renderDrawBar(dr.selected()); } }, 'Wrap'));
+    else bar.append(el('button', { class: 'tb-btn small', title: 'Line thickness (click to change)', onclick: () => { dr.updateSelected({ width: LINE_WIDTHS[(LINE_WIDTHS.indexOf(w) + 1) % LINE_WIDTHS.length] }); this.renderDrawBar(dr.selected()); } }, `${w}px`));
     bar.append(el('button', { class: 'tb-btn icon-btn small', title: 'Settings: style, thickness and exact coordinates (or double-click the drawing)', onclick: () => openDrawingDialog(this, dr.selected()) }, `<span class="ic">${ICONS.gear}</span>`));
-    if (d.type === 'text') bar.append(el('button', { class: 'tb-btn small', onclick: () => { const t = prompt('Text', d.text); if (t != null) dr.updateSelected({ text: t }); } }, 'Edit'));
+    if (d.type === 'text') bar.append(el('button', { class: 'tb-btn small', title: 'Edit the text, size and wrap (or double-click the text)', onclick: () => openDrawingDialog(this, dr.selected()) }, 'Edit'));
     if (d.type === 'hline' || d.type === 'hray') {
       const linked = S.alerts.find((a) => a.drawingId === d.id && a.symbol === this.info.symbol);
       bar.append(el('button', { class: 'tb-btn small' + (linked?.active ? ' on' : ''), title: linked ? 'Edit the alert on this line' : 'Alert me when price crosses this line',
@@ -763,6 +764,14 @@ function openDrawingDialog(pane, d) {
   $('#dwMidRow').classList.toggle('hidden', d.type !== 'rect');
   $('#dwMid').checked = !!d.mid;
   $('#dwColor').value = /^#[0-9a-f]{6}$/i.test(d.color) ? d.color : '#2962ff';
+  const isText = d.type === 'text';
+  $('#dwTextBox').classList.toggle('hidden', !isText); $('#dwWidthRow').classList.toggle('hidden', isText);
+  if (isText) {
+    $('#dwText').value = d.text || '';
+    $('#dwSize').innerHTML = TEXT_SIZES.map((x) => `<option value="${x}">${x}px</option>`).join('');
+    $('#dwSize').value = String(d.size || 14);
+    $('#dwWrap').checked = !!d.wrap; $('#dwWrapW').value = String(d.wrapWidth || 200); syncWrapRow();
+  }
   const box = $('#dwPts'); box.innerHTML = '';
   const showP = d.type !== 'vline', showT = d.type !== 'hline';
   const label = d.type === 'circle' ? ['Centre', 'Edge'] : d.pts.length > 1 ? ['Point 1', 'Point 2'] : ['Point'];
@@ -776,7 +785,12 @@ function openDrawingDialog(pane, d) {
   const tzName = (TZ_CHOICES.find(([k]) => k === S.tz) || [null, S.tz])[1];
   $('#dwTz').textContent = showT ? `Times are in the chart time zone: ${tzName}.` : '';
   openModal('#drawModal');
+  if (isText) setTimeout(() => $('#dwText').focus(), 0);
 }
+function syncWrapRow() { $('#dwWrapW').disabled = !$('#dwWrap').checked; }
+$('#dwWrap').addEventListener('change', syncWrapRow);
+// Enter in the text box adds a line break; Ctrl+Enter saves
+$('#dwText').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); submitDrawingDialog(); } });
 function submitDrawingDialog(mode) {
   if (!drawDlg) return closeModals();
   const { pane } = drawDlg; const dr = pane.drawings;
@@ -800,9 +814,16 @@ function submitDrawingDialog(mode) {
   if (STYLED_TYPES.includes(d.type)) patch.style = $('#dwStyle').value;
   if (LABEL_TYPES.includes(d.type)) patch.priceLabel = $('#dwLabel').checked;
   if (d.type === 'rect') patch.mid = $('#dwMid').checked;
+  if (d.type === 'text') {
+    const txt = $('#dwText').value; if (!txt.trim()) { $('#dwText').focus(); return; }
+    const ww = Math.round(Number($('#dwWrapW').value));
+    Object.assign(patch, { text: txt, size: Number($('#dwSize').value) || 14, wrap: $('#dwWrap').checked, wrapWidth: isFinite(ww) && ww >= 40 ? Math.min(ww, 2000) : 200 });
+    delete patch.width;
+  }
   if (mode === 'default') {
-    const def = { color: col, width: patch.width };
-    for (const k of ['style', 'priceLabel', 'mid']) if (k in patch) def[k] = patch[k];
+    const def = { color: col };
+    if ('width' in patch) def.width = patch.width;
+    for (const k of ['style', 'priceLabel', 'mid', 'size', 'wrap', 'wrapWidth']) if (k in patch) def[k] = patch[k];
     S.drawDefaults[d.type] = def; save();
     toast(`Saved as the default for new ${(DRAW_NAMES[d.type] || 'drawing').toLowerCase()} drawings`, 2500);
   }
@@ -817,8 +838,9 @@ $('#drawReset').addEventListener('click', () => {
   // fill the dialog with the saved default style (or the built-in one); applies on Save
   if (!drawDlg) return;
   const d = drawDlg.pane.drawings.list.find((x) => x.id === drawDlg.id); if (!d) return;
-  const def = { color: d.type === 'text' ? '#e0e3eb' : '#2962ff', width: 1, style: 'solid', priceLabel: hasPriceLabel({ type: d.type }), mid: false, ...(S.drawDefaults[d.type] || {}) };
+  const def = { color: d.type === 'text' ? '#e0e3eb' : '#2962ff', width: 1, style: 'solid', priceLabel: hasPriceLabel({ type: d.type }), mid: false, size: 14, wrap: false, wrapWidth: 200, ...(S.drawDefaults[d.type] || {}) };
   $('#dwColor').value = def.color; $('#dwWidth').value = String(def.width); $('#dwStyle').value = def.style; $('#dwLabel').checked = !!def.priceLabel; $('#dwMid').checked = !!def.mid;
+  $('#dwSize').value = String(def.size); $('#dwWrap').checked = !!def.wrap; $('#dwWrapW').value = String(def.wrapWidth); syncWrapRow();
 });
 $('#drawForm').addEventListener('submit', (e) => { e.preventDefault(); submitDrawingDialog(); });
 
