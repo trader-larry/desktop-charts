@@ -158,6 +158,7 @@ Symbols: stocks/ETFs as usual (`AAPL`, `SPY`), futures with a slash for the fron
 | Extra windows | Layout button (grid icon) → Windows → + New window opens another window with its own charts, layout and choice of watchlist (pick it from the watchlist name). Watchlists, drawings, alerts and saved layouts are shared between windows. Extra windows reopen with the main window at the same size and position (allow pop-ups for localhost once). Rename or delete them from the same menu |
 | Hide the watchlist | » in the watchlist header or the list button at the top right hides it to give the charts more room; the list button or the tab at the right edge brings it back. Remembered per window |
 | Multiple watchlists | Click the watchlist's name: create a new list, make a copy, rename, switch between lists, or delete one (× on hover) |
+| Add symbols | + on the watchlist adds a symbol. Type several at once separated by commas or spaces (e.g. `UTG, BUI, MPLI, MPLX`) to add them all as separate rows |
 | Watchlist options | ⋮ button on the watchlist: choose columns: Last, Change, Change %, Volume and Ext (pre-market / after-hours change % for stocks; hover for the price) |
 | Undo / redo | Ctrl+Z / Ctrl+Y (drawings) |
 | Reset view | Alt+R or the corners icon |

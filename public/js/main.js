@@ -87,6 +87,12 @@ if (S.cleanPrints === undefined) S.cleanPrints = true; // cut back lone late-pri
 if (S.shadeEth === undefined) S.shadeEth = true; // shade pre-market / after-hours bars on intraday stock charts
 // Several named watchlists; S.watchlist is always the one being shown.
 if (!S.watchlists || !Object.keys(S.watchlists).length) S.watchlists = { Watchlist: Array.isArray(S.watchlist) ? S.watchlist : [...DEFAULT_STATE.watchlist] };
+// Split rows saved as "UTG, BUI, MPLX" (before multi-symbol add worked) into one row each.
+for (const k of Object.keys(S.watchlists)) {
+  const out = [];
+  for (const e of S.watchlists[k]) for (const x of String(e).split(/[\s,;]+/).filter(Boolean)) if (!out.includes(x)) out.push(x);
+  S.watchlists[k] = out;
+}
 if (!S.watchlists[S.wlName]) S.wlName = Object.keys(S.watchlists)[0];
 S.watchlist = S.watchlists[S.wlName];
 S.wlCols = { last: true, chg: true, pct: true, vol: false, ext: true, ...(S.wlCols || {}) }; // watchlist columns // per indicator type: settings saved with "Save as default"
@@ -1571,14 +1577,19 @@ async function renderSymRows() {
   };
   draw(local);
   clearTimeout(symT);
-  if (q.length >= 1) symT = setTimeout(async () => {
+  if (q.length >= 1 && !/[\s,;]/.test(q)) symT = setTimeout(async () => {
     try { const res = await feed.search(q); if ($('#symInput').value.trim().toUpperCase() === q) draw([...local, ...res.filter((r) => !local.some((l) => l.symbol === r.symbol))]); } catch {}
   }, 250);
 }
 function pickSymbol(sym) {
   closeModals();
-  if (symMode === 'add') { sym = sym.toUpperCase(); if (!S.watchlist.includes(sym)) { S.watchlist.push(sym); save(); refreshQuoteSubs(); renderWatchlist(); } }
-  else active.loadSymbol(sym);
+  if (symMode === 'add') {
+    // allow several at once: "UTG, BUI, MPLI MPLX" -> four rows
+    const syms = sym.toUpperCase().split(/[\s,;]+/).filter(Boolean);
+    const added = syms.filter((x, i) => syms.indexOf(x) === i && !S.watchlist.includes(x));
+    if (added.length) { S.watchlist.push(...added); save(); refreshQuoteSubs(); renderWatchlist(); }
+  }
+  else active.loadSymbol(sym.split(/[\s,;]+/).filter(Boolean)[0] || sym);
 }
 $('#symInput').addEventListener('input', renderSymRows);
 $('#symInput').addEventListener('keydown', (e) => {
