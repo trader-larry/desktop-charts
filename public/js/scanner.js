@@ -133,7 +133,7 @@ const COLS = [
 const fmtDate = (t) => new Date(t * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
 
 // ===================== the panel =====================
-// ctx: { S, save, getActive, getFeed, symState, tfById, toast, addWatchlist(name, syms) }
+// ctx: { S, save, getActive, getFeed, symState, tfById, toast, addWatchlist(name, syms), reloadDrawings() }
 export function initScanner(ctx) {
   const { S } = ctx;
   S.scan = { open: false, h: 280, source: 'wl:' + S.wlName, custom: '', sort: { key: 'status', dir: 1 }, ...(S.scan || {}) };
@@ -152,6 +152,7 @@ export function initScanner(ctx) {
       <button class="tb-btn" id="scSetBtn" title="Scanner settings"><span class="ic small" data-icon="settings"></span>Settings</button>
       <span id="scMsg" class="muted"></span>
       <span class="spacer"></span>
+      <button class="tb-btn" id="scClear" title="Clear the results and remove the range boxes the scanner drew on charts">Clear</button>
       <button class="tb-btn" id="scSave" title="Put the results in a watchlist called &quot;Breakouts&quot;">Save as watchlist</button>
       <button class="x" id="scClose" title="Close the scanner">×</button>
     </div>
@@ -370,6 +371,17 @@ export function initScanner(ctx) {
   $('#scRun').addEventListener('click', run);
   $('#scSetBtn').addEventListener('click', () => { set.classList.toggle('hidden'); $('#scSetBtn').classList.toggle('on', !set.classList.contains('hidden')); });
   $('#scClose').addEventListener('click', () => show(false));
+  $('#scClear').addEventListener('click', () => {
+    running++; results = []; barsBySym = new Map(); errors = {}; lastAt = null;
+    $('#scMsg').textContent = ''; $('#scMsg').title = ''; $('#scRun').disabled = false;
+    let n = 0;
+    for (const ss of Object.values(ctx.S.perSymbol || {})) {
+      const before = ss.drawings?.length || 0;
+      if (before) { ss.drawings = ss.drawings.filter((d) => !d.scan); n += before - ss.drawings.length; }
+    }
+    if (n) { ctx.save(); ctx.reloadDrawings(); }
+    renderTable();
+  });
   $('#scSave').addEventListener('click', () => { const syms = sorted().map((r) => r.symbol); if (syms.length) ctx.addWatchlist('Breakouts', syms); renderSources(); });
   panel.querySelector('.sc-grip').addEventListener('pointerdown', (e) => {
     e.preventDefault();
