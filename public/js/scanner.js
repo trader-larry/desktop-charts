@@ -83,14 +83,40 @@ export function scanBars(bars, opts = {}, live = false) {
   return null;
 }
 
-// Is a daily bar (stamped at noon UTC of its trading date) today's, with the New York session still open?
+// Is a daily bar today's, with the New York session still open? Yahoo stamps daily bars at noon UTC of
+// their date, tastytrade near the start of the session (a futures day starts the evening before), so the
+// date is read 6 hours after the bar's time.
 const nyFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 function sessionOpenBar(t) {
   const p = Object.fromEntries(nyFmt.formatToParts(new Date()).map((x) => [x.type, x.value]));
   const today = `${p.year}-${p.month}-${p.day}`;
-  const barDay = new Date(t * 1000).toISOString().slice(0, 10);
+  const barDay = new Date((t + 6 * 3600) * 1000).toISOString().slice(0, 10);
   const min = Number(p.hour) * 60 + Number(p.minute);
   return barDay === today && min < 16 * 60;
+}
+
+// tastytrade: the same DXLink daily candles the charts use (real-time, today's bar included). A short
+// history is asked for, and each subscription is dropped as soon as its bars arrive.
+export async function tastyBars(feed, syms, dailyTf, onProgress = () => {}) {
+  const tf = { ...dailyTf, lookbackDays: 220 };
+  const out = new Map(); const errs = {}; let done = 0;
+  const one = async (s) => {
+    try {
+      const i = await feed.resolve(s); const info = { ...i, kind: i.kind || 'equity' };
+      const bars = await new Promise((ok) => {
+        let unsub = null, fin = false;
+        const end = (arr) => { if (fin) return; fin = true; clearTimeout(t); unsub?.(); ok(arr); };
+        const t = setTimeout(() => end([]), 15000);
+        unsub = feed.subscribeChart(info, tf, { rth: false }, (arr, kind) => { if (kind === 'reset' || kind === 'nodata') end(arr); });
+        if (fin) unsub();
+      });
+      if (bars.length) out.set(s, bars.slice(-160)); else errs[s] = 'no daily bars from tastytrade';
+    } catch (e) { errs[s] = e.message; }
+    onProgress(++done, syms.length);
+  };
+  const queue = syms.slice();
+  await Promise.all(Array.from({ length: Math.min(8, queue.length) }, async () => { while (queue.length) await one(queue.shift()); }));
+  return { out, errs, source: 'tastytrade' };
 }
 
 const STATUS = {
@@ -223,6 +249,7 @@ export function initScanner(ctx) {
       for (const s of syms) { try { const info = await feed.resolve(s); out.set(s, feed.generate({ ...info, kind: info.kind || 'equity' }, tf, true).slice(-150)); } catch (e) { errs[s] = e.message; } }
       return { out, errs, source: 'demo data' };
     }
+    if (feed?.mode === 'live' && feed.subscribeChart) return tastyBars(feed, syms, ctx.tfById('D'), onProgress);
     let source = '';
     for (let i = 0; i < syms.length; i += 30) {
       const chunk = syms.slice(i, i + 30);
