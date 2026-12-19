@@ -565,6 +565,7 @@ class ChartPane {
     this.drawings.load(this.myDrawings());
     this.subscribe();
     if (this === active) { renderTopbar(); renderWatchlist(); scanner?.highlight(); }
+    chartSymbolsChanged();
     if (S.sync.symbol && !fromSync) for (const p of panes) if (p !== this && p.cfg.symbol !== sym) p.loadSymbol(sym, true);
   }
   setTimeframe(id, fromSync = false) {
@@ -1608,12 +1609,22 @@ $('#symbolBtn').addEventListener('click', () => openSymbol());
 
 // ===================== watchlist =====================
 const resolved = new Map();
+// Quotes stream for the watchlist on screen, alert symbols and the symbols on the charts (so the box under
+// the watchlist has change, bid/ask and volume for a chart symbol that isn't in the list).
+let quoteSubSeq = 0, quoteSubT = null;
 async function refreshQuoteSubs() {
-  const infos = [];
-  await Promise.all([...new Set([...S.watchlist, ...alertSymbols()])].map(async (s) => {
+  if (!feed) return;
+  const seq = ++quoteSubSeq; const infos = [];
+  const chartSyms = panes.map((p) => p.cfg?.symbol).filter(Boolean);
+  await Promise.all([...new Set([...S.watchlist, ...alertSymbols(), ...chartSyms])].map(async (s) => {
     try { if (!resolved.has(s)) resolved.set(s, await feed.resolve(s)); infos.push(resolved.get(s)); } catch (e) { console.warn('resolve', s, e.message); }
   }));
-  feed.setQuoteSymbols(infos);
+  if (seq === quoteSubSeq) feed.setQuoteSymbols(infos); // a newer call is on its way: let it win
+}
+// a chart changed symbol: subscribe its quotes too (batched, a layout can load 24 charts at once)
+function chartSymbolsChanged() {
+  if (S.watchlist.includes(active?.cfg?.symbol) && panes.every((p) => S.watchlist.includes(p.cfg.symbol))) return;
+  clearTimeout(quoteSubT); quoteSubT = setTimeout(refreshQuoteSubs, 300);
 }
 // ---- watchlist columns (the ⋮ menu) ----
 const WL_COLS = [['last', 'Last', 'Last', '1fr'], ['chg', 'Change', 'Chg', '.8fr'], ['pct', 'Change %', 'Chg%', '.8fr'], ['vol', 'Volume', 'Vol', '.8fr'], ['ext', 'Extended hours', 'Ext', '.8fr']];
