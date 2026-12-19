@@ -20,6 +20,7 @@ export const ICONS = {
   cross: P('<path d="M12 3v18M3 12h18"/>'),
   trend: P('<path d="M4 19L20 5"/><circle cx="4" cy="19" r="1.6"/><circle cx="20" cy="5" r="1.6"/>'),
   ray: P('<path d="M4 18L21 6"/><circle cx="4" cy="18" r="1.6"/><circle cx="12" cy="12.3" r="1.6"/>'),
+  arrow: P('<path d="M4 20L18 6"/><path d="M11 6h7v7"/>'),
   hline: P('<path d="M3 12h18"/><circle cx="12" cy="12" r="1.6"/>'),
   hray: P('<path d="M6 12h15"/><circle cx="6" cy="12" r="1.6"/>'),
   vline: P('<path d="M12 3v18"/><circle cx="12" cy="12" r="1.6"/>'),

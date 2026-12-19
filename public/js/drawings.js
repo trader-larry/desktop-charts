@@ -4,6 +4,7 @@ import { fmtPrice, uid, clamp, ink, theme } from './util.js';
 export const DRAW_TOOLS = [
   { id: 'trend', icon: 'trend', title: 'Trend line', n: 2 },
   { id: 'ray', icon: 'ray', title: 'Ray (extended line)', n: 2 },
+  { id: 'arrow', icon: 'arrow', title: 'Arrow', n: 2 },
   { id: 'hline', icon: 'hline', title: 'Horizontal line', n: 1 },
   { id: 'hray', icon: 'hray', title: 'Horizontal ray', n: 1 },
   { id: 'vline', icon: 'vline', title: 'Vertical line', n: 1 },
@@ -19,7 +20,7 @@ export const SPECIAL_TOOLS = [
 ];
 export const DRAW_COLORS = ['#2962ff', '#e0e3eb', '#26a69a', '#ef5350', '#f0b90b', '#ab47bc', '#ff9800', '#00bcd4'];
 // Drawings whose outline can be solid / dashed / dotted.
-export const STYLED_TYPES = ['trend', 'ray', 'hline', 'hray', 'vline', 'rect', 'circle'];
+export const STYLED_TYPES = ['trend', 'ray', 'arrow', 'hline', 'hray', 'vline', 'rect', 'circle'];
 // Drawings that can show their price on the price axis. Horizontal lines/rays show it by default.
 export const LABEL_TYPES = ['trend', 'ray', 'hline', 'hray', 'rect'];
 export const hasPriceLabel = (d) => LABEL_TYPES.includes(d.type) && (d.priceLabel ?? (d.type === 'hline' || d.type === 'hray'));
@@ -97,7 +98,7 @@ export class Drawings {
   hitShape(d, P, q, W) {
     const tol = 6;
     switch (d.type) {
-      case 'trend': return segDist(q, P[0], P[1]) < tol;
+      case 'trend': case 'arrow': return segDist(q, P[0], P[1]) < tol;
       case 'ray': return segDist(q, P[0], extend(P[0], P[1], W)) < tol;
       case 'hline': return P[0] ? Math.abs(q.y - P[0].y) < tol : Math.abs(q.y - this.series.priceToCoordinate(d.pts[0].p)) < tol;
       case 'hray': return Math.abs(q.y - P[0].y) < tol && q.x >= P[0].x - tol;
@@ -251,6 +252,18 @@ class DrawPrimitive {
     switch (d.type) {
       case 'trend': if (P[0] && P[1]) line(P[0], P[1]); break;
       case 'ray': if (P[0] && P[1]) line(P[0], extend(P[0], P[1], sz.width)); break;
+      case 'arrow': if (P[0] && P[1]) {
+        // line from point 1 with a filled arrowhead at point 2; the shaft stops at the head's base
+        const [a, b] = P, ang = Math.atan2(b.y - a.y, b.x - a.x), w = d.width || 1;
+        const len = Math.min(10 + w * 3, Math.max(dist(a, b) * 0.6, 4)), half = len * 0.5;
+        const base = { x: b.x - Math.cos(ang) * len * 0.85, y: b.y - Math.sin(ang) * len * 0.85 };
+        if (dist(a, b) > len) line(a, base);
+        ctx.setLineDash([]); ctx.beginPath();
+        ctx.moveTo(b.x, b.y);
+        ctx.lineTo(b.x - Math.cos(ang) * len + Math.sin(ang) * half, b.y - Math.sin(ang) * len - Math.cos(ang) * half);
+        ctx.lineTo(b.x - Math.cos(ang) * len - Math.sin(ang) * half, b.y - Math.sin(ang) * len + Math.cos(ang) * half);
+        ctx.closePath(); ctx.fill();
+      } break;
       case 'hline': { const y = o.series.priceToCoordinate(d.pts[0].p); if (y != null) line({ x: 0, y }, { x: sz.width, y }); break; }
       case 'hray': if (P[0]) line(P[0], { x: sz.width, y: P[0].y }); break;
       case 'vline': if (P[0]) line({ x: P[0].x, y: 0 }, { x: P[0].x, y: sz.height }); break;
