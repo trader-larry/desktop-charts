@@ -860,13 +860,35 @@ async function scanBars(syms, days) {
   const bars = {}, errors = {};
   const one = async (s) => {
     try {
-      let b = usePublic() ? await pubBars(s, 'D', { since }) : (await yfBars(s, 'D', { since })).bars;
+      let b;
+      if (usePublic()) b = await pubBars(s, 'D', { since });
+      else { const r = await yfBars(s, 'D', { since, rth: true }); b = withTodayFromMeta(r.bars, r.meta); }
       b = b.filter((x) => x.time >= since);
       bars[s] = b.map((x) => ({ time: x.time, open: x.open, high: x.high, low: x.low, close: x.close, volume: x.volume }));
     } catch (e) { errors[s] = e.message; }
   };
   for (let i = 0; i < syms.length; i += 6) await Promise.all(syms.slice(i, i + 6).map(one));
   return { source: usePublic() ? 'Public.com' : 'Yahoo Finance (delayed)', bars, errors };
+}
+
+// Yahoo's daily series can lag the quote: after the close the day's bar is sometimes missing (its entry
+// has no prices yet) or still holds an earlier price. The chart meta always has the latest regular-session
+// price, high, low and volume, so fill in or append today's bar from it.
+function withTodayFromMeta(bars, meta) {
+  const px = Number(meta?.regularMarketPrice), t = Number(meta?.regularMarketTime);
+  if (!(px > 0) || !(t > 0)) return bars;
+  const tz = meta.exchangeTimezoneName || 'America/New_York';
+  const [y, mo, d] = ymd(t, tz).split('-').map(Number);
+  const day = Date.UTC(y, mo - 1, d, 12) / 1000;
+  const hi = Number(meta.regularMarketDayHigh), lo = Number(meta.regularMarketDayLow), vol = Number(meta.regularMarketVolume);
+  const out = bars.slice(); const last = out[out.length - 1];
+  if (last && last.time === day) {
+    out[out.length - 1] = { ...last, close: px, high: Math.max(last.high, px, hi > 0 ? hi : px), low: Math.min(last.low, px, lo > 0 ? lo : px), volume: Math.max(last.volume || 0, vol > 0 ? vol : 0) };
+  } else if (!last || last.time < day) {
+    const open = last ? last.close : px;
+    out.push({ time: day, open, high: Math.max(open, px, hi > 0 ? hi : px), low: Math.min(open, px, lo > 0 ? lo : px), close: px, volume: vol > 0 ? vol : 0 });
+  }
+  return out;
 }
 
 // tastytrade watchlists: your own ("/watchlists") and tastytrade's ready-made lists ("/public-watchlists",
