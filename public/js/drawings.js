@@ -113,7 +113,10 @@ export class Drawings {
         if (q.x < x0 - tol || q.x > x1 + tol) return false;
         return FIB.some((f) => Math.abs(q.y - (b.y + (a.y - b.y) * f)) < tol) || segDist(q, a, b) < tol;
       }
-      case 'text': { const w = (d.text || '').length * 8 + 8; return q.x >= P[0].x - 4 && q.x <= P[0].x + w && q.y >= P[0].y - 18 && q.y <= P[0].y + 4; }
+      case 'text': {
+        const { lines, lh, w } = textLayout(d);
+        return q.x >= P[0].x - 4 && q.x <= P[0].x + w + 4 && q.y >= P[0].y - lh - 4 && q.y <= P[0].y + (lines.length - 1) * lh + 4;
+      }
     }
     return false;
   }
@@ -197,8 +200,7 @@ export class Drawings {
   dbl(e) {
     const pos = this.local(e); if (!this.inPane(pos)) return;
     const h = this.hit(pos);
-    if (h && h.d.type === 'text') { stop(e); const t = prompt('Text', h.d.text); if (t != null) this.updateSelected({ text: t }); }
-    else if (h && h.d.type !== 'frvp') { stop(e); if (this.sel !== h.d.id) this.select(h.d.id); this.onEdit?.(h.d); }
+    if (h && h.d.type !== 'frvp') { stop(e); if (this.sel !== h.d.id) this.select(h.d.id); this.onEdit?.(h.d); }
   }
   finishCreate() {
     const d = this.creating.d; this.creating = null;
@@ -294,8 +296,9 @@ class DrawPrimitive {
         ctx.strokeStyle = '#787b8688'; ctx.setLineDash([4, 4]); line(a, b); ctx.setLineDash([]);
       } break;
       case 'text': if (P[0]) {
-        ctx.font = `${d.size || 14}px -apple-system, Segoe UI, sans-serif`; ctx.textBaseline = 'bottom';
-        ctx.fillText(d.text || '', P[0].x, P[0].y);
+        const { lines, lh, font } = textLayout(d);
+        ctx.font = font; ctx.textBaseline = 'bottom';
+        lines.forEach((ln, i) => ctx.fillText(ln, P[0].x, P[0].y + i * lh));
       } break;
       case 'measure': case 'frvp': if (P[0] && P[1]) {
         const [a, b] = P; const up = d.pts[1].p >= d.pts[0].p;
@@ -335,6 +338,28 @@ function segDist(p, a, b) {
 function extend(a, b, W) {
   const dx = b.x - a.x, dy = b.y - a.y; if (Math.abs(dx) < 1e-6) return { x: b.x, y: dy > 0 ? 1e5 : -1e5 };
   const k = ((dx > 0 ? W + 50 : -50) - a.x) / dx; return k > 1 ? { x: a.x + dx * k, y: a.y + dy * k } : b;
+}
+// Text drawings: lines to draw (explicit line breaks, plus word wrap at d.wrapWidth px when d.wrap is on)
+export const TEXT_SIZES = [10, 12, 14, 16, 18, 20, 24, 28, 32];
+let measureCtx = null;
+export function textLayout(d) {
+  const size = d.size || 14, font = `${size}px -apple-system, Segoe UI, sans-serif`, lh = Math.round(size * 1.3);
+  measureCtx ||= document.createElement('canvas').getContext('2d');
+  const ctx = measureCtx; ctx.font = font;
+  const maxW = d.wrap ? Math.max(20, d.wrapWidth || 200) : Infinity;
+  const lines = [];
+  for (const para of String(d.text || '').split(/\r?\n/)) {
+    if (!isFinite(maxW)) { lines.push(para); continue; }
+    let cur = '';
+    for (const word of para.split(/\s+/).filter(Boolean)) {
+      const next = cur ? cur + ' ' + word : word;
+      if (!cur || ctx.measureText(next).width <= maxW) { cur = next; continue; }
+      lines.push(cur); cur = word;
+    }
+    lines.push(cur);
+  }
+  const w = Math.max(8, ...lines.map((l) => ctx.measureText(l).width));
+  return { lines, lh, font, w };
 }
 function roundRect(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
 function durationText(s) { const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60); return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : `${m}m`; }
