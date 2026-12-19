@@ -2045,6 +2045,7 @@ async function boot() {
   pruneLinked(); refreshLinkedList();
   scanner = initScanner({
     S, save, symState, tfById, toast, getActive: () => active, getFeed: () => feed,
+    reloadDrawings: () => { for (const p of panes) p.drawings.load(p.myDrawings()); },
     addWatchlist: (name, syms) => {
       S.watchlists[S.wlName] = S.watchlist; S.watchlists[name] = [...syms];
       if (S.wlName === name) S.watchlist = S.watchlists[name];
