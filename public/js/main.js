@@ -1199,7 +1199,7 @@ const fmtWhen = (ms) => { const p = parts(ms / 1000, S.tz); return `${p.month}/$
 function showAlertPop(entry) {
   const box = $('#alertPops');
   const pop = el('div', { class: 'al-pop' }, `<div class="t"><span class="ic">${ICONS.bell}</span><span></span></div>${entry.note ? '<div class="n"></div>' : ''}
-    <div class="m"><span>${fmtWhen(entry.at)} · last ${fmtPrice(entry.price)}</span><span><button class="go">Open chart</button><button class="x" title="Dismiss">×</button></span></div>`);
+    <div class="m"><span>${fmtWhen(entry.at)}${entry.price != null ? ` · last ${fmtPrice(entry.price)}` : ''}</span><span><button class="go">Open chart</button><button class="x" title="Dismiss">×</button></span></div>`);
   pop.querySelector('.t span:last-child').textContent = entry.text;
   if (entry.note) pop.querySelector('.n').textContent = entry.note;
   pop.querySelector('.go').addEventListener('click', () => { active?.loadSymbol(entry.symbol); pop.remove(); });
@@ -2046,6 +2046,19 @@ async function boot() {
   scanner = initScanner({
     S, save, symState, tfById, toast, getActive: () => active, getFeed: () => feed,
     reloadDrawings: () => { for (const p of panes) p.drawings.load(p.myDrawings()); },
+    isMain: WIN === 'main', askNotify: askNotifyPermission,
+    notify: (text, note, symbol, openScanner) => { // an auto-scan found new breakouts
+      const entry = { id: uid(), symbol, text, note, price: null, at: Date.now() };
+      S.alertLog.unshift(entry); if (S.alertLog.length > 200) S.alertLog.length = 200;
+      unseenAlerts++; save(); renderAlertsBtn();
+      playAlertSound(); showAlertPop(entry); openScanner?.();
+      try {
+        if ('Notification' in window && Notification.permission === 'granted') {
+          const n = new Notification(text, { body: note, tag: entry.id, requireInteraction: true });
+          n.onclick = () => { window.focus(); openScanner?.(); n.close(); };
+        }
+      } catch (e) { console.warn('notification', e); }
+    },
     addWatchlist: (name, syms) => {
       S.watchlists[S.wlName] = S.watchlist; S.watchlists[name] = [...syms];
       if (S.wlName === name) S.watchlist = S.watchlists[name];
