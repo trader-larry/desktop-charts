@@ -343,3 +343,7 @@ input[type=color] { padding: 0; width: 36px; height: 26px; }
 .sc-st.near { background: var(--active); color: var(--muted); }
 .sc-empty { padding: 14px 12px; font-size: 12px; }
 .sc-empty:empty { display: none; }
+
+/* a tastytrade watchlist is shown read-only */
+#watchlist.linked #wlAdd, #watchlist.linked .wl-row .del { display: none !important; }
+#wlListMenu { max-height: 70vh; overflow-y: auto; }
