@@ -347,3 +347,8 @@ input[type=color] { padding: 0; width: 36px; height: 26px; }
 /* a tastytrade watchlist is shown read-only */
 #watchlist.linked #wlAdd, #watchlist.linked .wl-row .del { display: none !important; }
 #wlListMenu { max-height: 70vh; overflow-y: auto; }
+
+.sc-auto { font-size: 11px; color: var(--accent); white-space: nowrap; }
+.sc-set-h { grid-column: 1 / -1; margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--border); color: var(--text); font-weight: 600; }
+.sc-set-note { grid-column: span 2; align-self: end; }
+#scanBtn.auto::after { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-left: -2px; align-self: flex-start; }

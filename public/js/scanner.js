@@ -138,7 +138,8 @@ export function initScanner(ctx) {
   const { S } = ctx;
   S.scan = { open: false, h: 280, source: 'wl:' + S.wlName, custom: '', sort: { key: 'status', dir: 1 }, ...(S.scan || {}) };
   S.scan.opts = { ...SCAN_DEFAULTS, ...(S.scan.opts || {}) };
-  let results = [], errors = {}, running = 0, ttLists = null, lastSource = '', lastAt = null;
+  S.scan.auto = { on: false, source: S.scan.source, times: '3:45 PM, 4:05 PM', ran: {}, told: {}, ...(S.scan.auto || {}) };
+  let results = [], errors = {}, running = 0, ttLists = null, lastSource = '', lastAt = null, lastAuto = '';
 
   const wrap = $('#chartWrap');
   const panel = el('section', { id: 'scanPanel', class: 'hidden' });
@@ -151,6 +152,7 @@ export function initScanner(ctx) {
       <button class="btn primary" id="scRun">Scan</button>
       <button class="tb-btn" id="scSetBtn" title="Scanner settings"><span class="ic small" data-icon="settings"></span>Settings</button>
       <span id="scMsg" class="muted"></span>
+      <span id="scAutoNote" class="sc-auto" title="Change in Settings"></span>
       <span class="spacer"></span>
       <button class="tb-btn" id="scClear" title="Clear the results and remove the range boxes the scanner drew on charts">Clear</button>
       <button class="tb-btn" id="scSave" title="Put the results in a watchlist called &quot;Breakouts&quot;">Save as watchlist</button>
@@ -202,6 +204,25 @@ export function initScanner(ctx) {
     const reset = el('button', { type: 'button', class: 'btn' }, 'Reset to defaults');
     reset.addEventListener('click', () => { S.scan.opts = { ...SCAN_DEFAULTS }; ctx.save(); renderSettings(); rescore(); });
     set.append(reset);
+    // auto-scan
+    const A = S.scan.auto;
+    const head = el('div', { class: 'sc-set-h' }, 'Auto-scan (weekdays, New York time, while the app is open)');
+    const on = el('label', { class: 'row', title: 'Turn scheduled scans on or off' }); const onBox = el('input', { type: 'checkbox' }); onBox.checked = !!A.on;
+    on.append(onBox, 'Auto-scan on');
+    const srcL = el('label', { title: 'The list the scheduled scans use' }, 'List'); const srcSel = el('select', { id: 'scAutoSrc' }); srcL.append(srcSel);
+    const tL = el('label', { title: 'One or more times, e.g. 3:45 PM, 4:05 PM (or 15:45, 16:05)' }, 'Times (ET)'); const tIn = el('input', { type: 'text', spellcheck: 'false' }); tIn.value = A.times; tL.append(tIn);
+    const note = el('p', { class: 'muted sc-set-note' }, 'New breakouts on the latest daily bar pop up with the alert chime and a Windows notification (each symbol once per breakout day). The settings above apply.');
+    onBox.addEventListener('change', () => { A.on = onBox.checked; if (A.on) { ctx.askNotify?.(); A.source ||= S.scan.source; } ctx.save(); renderAutoNote(); autoTick(); });
+    srcSel.addEventListener('change', () => { A.source = srcSel.value; ctx.save(); renderAutoNote(); });
+    tIn.addEventListener('change', () => { A.times = tIn.value; ctx.save(); renderAutoNote(); });
+    set.append(head, on, srcL, tL, note);
+    fillAutoSources();
+  }
+  function fillAutoSources() {
+    const a = $('#scAutoSrc'), m = $('#scSource'); if (!a || !m) return;
+    a.innerHTML = [...m.querySelectorAll('optgroup, option')].filter((o) => o.tagName === 'OPTGROUP' || !o.parentElement || o.parentElement.tagName !== 'OPTGROUP').map((o) => o.outerHTML).join('').replace(/<option value="custom">[^<]*<\/option>/, '');
+    a.value = S.scan.auto.source;
+    if (a.value !== S.scan.auto.source) { a.insertAdjacentHTML('beforeend', `<option value="${S.scan.auto.source.replace(/"/g, '&quot;')}">${srcLabel(S.scan.auto.source).replace(/</g, '&lt;')}</option>`); a.value = S.scan.auto.source; }
   }
 
   // ---- symbol sources ----
@@ -228,9 +249,9 @@ export function initScanner(ctx) {
       s.value = S.scan.source;
     }
     $('#scCustom').classList.toggle('hidden', s.value !== 'custom');
+    fillAutoSources();
   }
-  async function sourceSymbols() {
-    const src = S.scan.source;
+  async function sourceSymbols(src = S.scan.source) {
     if (src.startsWith('wl:')) { const n = src.slice(3); return [...((n === S.wlName ? S.watchlist : S.watchlists[n]) || [])]; }
     if (src === 'custom') return [...new Set(S.scan.custom.toUpperCase().split(/[\s,;]+/).filter(Boolean))];
     const pub = src.startsWith('ttp:');
@@ -264,23 +285,71 @@ export function initScanner(ctx) {
     }
     return { out, errs, source };
   }
-  async function run() {
+  async function run(src = S.scan.source, auto = false) {
     const seq = ++running;
     const msg = $('#scMsg');
-    msg.textContent = 'Loading symbols…';
+    msg.textContent = auto ? 'Auto-scan: loading symbols…' : 'Loading symbols…';
     let syms;
-    try { syms = (await sourceSymbols()).filter((s) => !/\s/.test(s)); }
-    catch (e) { if (seq === running) msg.textContent = e.message; return; }
-    if (!syms.length) { msg.textContent = 'That list has no symbols.'; results = []; renderTable(); return; }
+    try { syms = (await sourceSymbols(src)).filter((s) => !/\s/.test(s)); }
+    catch (e) { if (seq === running) msg.textContent = e.message; return false; }
+    if (!syms.length) { msg.textContent = 'That list has no symbols.'; results = []; renderTable(); return false; }
     msg.textContent = `Scanning ${syms.length} symbols…`;
     $('#scRun').disabled = true;
     try {
       const { out, errs, source } = await fetchBars(syms, (k, n) => { if (seq === running) msg.textContent = `Scanning… ${k} of ${n}`; });
-      if (seq !== running) return;
-      barsBySym = out; errors = errs; lastSource = source; lastAt = new Date();
+      if (seq !== running) return false;
+      barsBySym = out; errors = errs; lastSource = source; lastAt = new Date(); lastAuto = auto ? srcLabel(src) : '';
       rescore();
-    } catch (e) { if (seq === running) msg.textContent = `Scan failed: ${e.message}`; }
+      return true;
+    } catch (e) { if (seq === running) msg.textContent = `Scan failed: ${e.message}`; return false; }
     finally { if (seq === running) $('#scRun').disabled = false; }
+  }
+
+  // ---- auto-scan: scan one list at set New York times on weekdays, and announce new breakouts ----
+  // Runs in the main window only (extra windows would announce the same breakouts again). A time is
+  // caught up to 30 minutes late, e.g. when the app is opened at 3:50 PM for a 3:45 PM scan.
+  const srcLabel = (src) => src.replace(/^(wl|ttp?):/, '').replace(/^custom$/, 'typed symbols');
+  const parseTimes = (txt) => String(txt || '').split(/[,;]+/).map((t) => {
+    const m = /^(\d{1,2}):?(\d{2})\s*(am|pm)?$/i.exec(t.trim()); if (!m) return null;
+    let h = +m[1]; const mi = +m[2]; if (m[3]) { h %= 12; if (/pm/i.test(m[3])) h += 12; }
+    return h < 24 && mi < 60 ? h * 60 + mi : null;
+  }).filter((x) => x != null).sort((a, b) => a - b);
+  const hhmm = (m) => { const h = Math.floor(m / 60), mi = m % 60; return `${(h + 11) % 12 + 1}:${String(mi).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`; };
+  const nyNow = () => {
+    const p = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', weekday: 'short', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date()).map((x) => [x.type, x.value]));
+    return { day: `${p.year}-${p.month}-${p.day}`, wk: !['Sat', 'Sun'].includes(p.weekday), min: +p.hour * 60 + +p.minute };
+  };
+  let autoBusy = false;
+  async function autoTick() {
+    const A = S.scan.auto; if (!A.on || autoBusy || !ctx.isMain) return;
+    const now = nyNow(); if (!now.wk) return;
+    const due = parseTimes(A.times).find((t) => now.min >= t && now.min < t + 30 && !A.ran[`${now.day} ${t}`]);
+    if (due == null) return;
+    A.ran = Object.fromEntries(Object.entries(A.ran).filter(([k]) => k.slice(0, 10) >= now.day)); A.ran[`${now.day} ${due}`] = 1; ctx.save();
+    autoBusy = true;
+    try {
+      if (!(await run(A.source, true))) return;
+      // new = broke out on the latest bar, not announced before for that bar
+      const fresh = results.filter((r) => (r.status === 'breakout' || r.status === 'live') && A.told[r.symbol] !== r.breakTime);
+      const cutoff = Date.now() / 1000 - 10 * 86400;
+      A.told = Object.fromEntries(Object.entries(A.told).filter(([, t]) => t > cutoff));
+      for (const r of fresh) A.told[r.symbol] = r.breakTime;
+      ctx.save();
+      $('#scMsg').textContent += ` · auto-scan ${hhmm(due)}: ${fresh.length} new`;
+      if (fresh.length) {
+        const syms = fresh.map((r) => r.symbol);
+        const closed = fresh.every((r) => r.status === 'breakout');
+        ctx.notify(`Auto-scan ${srcLabel(A.source)}: ${fresh.length} new breakout${fresh.length === 1 ? '' : 's'}`,
+          `${syms.slice(0, 12).join(', ')}${syms.length > 12 ? ` +${syms.length - 12} more` : ''}${closed ? '' : ' (above the range top, the day has not closed yet)'}`,
+          syms[0], () => show(true));
+      }
+    } finally { autoBusy = false; }
+  }
+  function renderAutoNote() {
+    const A = S.scan.auto, t = parseTimes(A.times);
+    const n = $('#scAutoNote'); if (!n) return;
+    n.textContent = A.on ? (t.length ? `Auto-scan ${srcLabel(A.source)} at ${t.map(hhmm).join(', ')} ET` : 'Auto-scan on, but no valid times') : '';
+    $('#scanBtn')?.classList.toggle('auto', !!A.on);
   }
   function rescore() {
     results = [];
@@ -390,7 +459,12 @@ export function initScanner(ctx) {
     const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); ctx.save(); };
     addEventListener('pointermove', move); addEventListener('pointerup', up);
   });
-  renderSettings();
+  renderSources(); renderSettings(); renderAutoNote();
   show(!!S.scan.open);
+  if (ctx.isMain) {
+    setInterval(autoTick, 20000); setTimeout(autoTick, 3000);
+    // tastytrade lists for the auto-scan list menu, even with the panel closed
+    if (S.scan.auto.on && /^ttp?:/.test(S.scan.auto.source)) loadTtLists().then(() => renderSources());
+  }
   return { toggle: () => show(!S.scan.open), refreshSources: () => S.scan.open && renderSources(), highlight: () => S.scan.open && renderTable() };
 }
