@@ -305,3 +305,41 @@ input[type=color] { padding: 0; width: 36px; height: 26px; }
 .set-row input[type=number] { width: 56px; background: var(--panel2); border: 1px solid var(--border); color: var(--text); padding: 4px 6px; border-radius: 4px; font: inherit; }
 .set-row input[type=color] { width: 40px; height: 26px; border: 1px solid var(--border); background: none; border-radius: 4px; cursor: pointer; }
 .btn.small { padding: 3px 10px; font-size: 12px; }
+
+/* ---- range breakout scanner (panel under the charts) ---- */
+#chartWrap.scan-open #panes { bottom: var(--scan-h, 280px); }
+#scanPanel { position: absolute; left: 0; right: 0; bottom: 0; height: var(--scan-h, 280px); z-index: 30; display: flex; flex-direction: column;
+  background: var(--panel); border-top: 1px solid var(--border); min-height: 0; }
+#scanPanel.hidden { display: none; }
+.sc-grip { position: absolute; left: 0; right: 0; top: -3px; height: 6px; cursor: ns-resize; z-index: 2; }
+.sc-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--border); flex: none; }
+.sc-head b { color: var(--strong); font-weight: 600; white-space: nowrap; }
+.sc-head select { max-width: 260px; padding: 4px 6px; }
+.sc-head input { width: 260px; padding: 4px 8px; }
+.sc-head .btn { padding: 4px 14px; }
+.sc-head .x { font-size: 20px; line-height: 1; padding: 0 4px; }
+#scMsg { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.sc-set { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px 12px; padding: 8px 10px 10px; border-bottom: 1px solid var(--border); flex: none; font-size: 12px; }
+.sc-set.hidden { display: none; }
+.sc-set label { display: flex; flex-direction: column; gap: 3px; color: var(--muted); }
+.sc-set label.row { flex-direction: row; align-items: center; gap: 6px; color: var(--text); align-self: end; padding-bottom: 6px; }
+.sc-set input[type=number], .sc-set select { padding: 4px 6px; }
+.sc-set .btn { align-self: end; padding: 5px 10px; }
+.sc-table { flex: 1 1 0; overflow: auto; min-height: 0; }
+.sc-table table { width: 100%; border-collapse: collapse; font-size: 12px; font-variant-numeric: tabular-nums; }
+.sc-table th { position: sticky; top: 0; background: var(--panel); color: var(--dim); font-weight: 400; text-align: right; padding: 5px 10px; border-bottom: 1px solid var(--border); cursor: pointer; user-select: none; white-space: nowrap; }
+.sc-table th:hover, .sc-table th.on { color: var(--text); }
+.sc-table th i { font-style: normal; font-size: 9px; margin-left: 3px; }
+.sc-table td { text-align: right; padding: 5px 10px; white-space: nowrap; }
+.sc-table th:nth-child(-n+2), .sc-table td:nth-child(-n+2) { text-align: left; }
+.sc-table tbody tr { cursor: pointer; }
+.sc-table tbody tr:hover { background: var(--hover); }
+.sc-table tbody tr.cur { background: var(--row-cur); }
+.sc-table td.sym { color: var(--strong); font-weight: 600; }
+.sc-st { display: inline-block; padding: 1px 7px; border-radius: 10px; font-size: 11px; margin-right: 4px; }
+.sc-st.breakout { background: rgba(38, 166, 154, .2); color: var(--up); }
+.sc-st.live { background: rgba(240, 185, 11, .18); color: var(--warn); }
+.sc-st.recent { background: rgba(41, 98, 255, .18); color: var(--accent); }
+.sc-st.near { background: var(--active); color: var(--muted); }
+.sc-empty { padding: 14px 12px; font-size: 12px; }
+.sc-empty:empty { display: none; }

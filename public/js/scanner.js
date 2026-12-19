@@ -1,0 +1,357 @@
+// Range breakout scanner: finds symbols whose daily close has broken out above a multi-day range.
+// The range is the run of daily bars before the breakout bar whose closes (or highs/lows) stay inside a
+// band no taller than "Max range height". It needs at least "Min days in range" bars. A breakout is a
+// daily close above the top of that band.
+import { $, el, fmtPrice, fmtVol, uid, hydrateIcons } from './util.js';
+
+export const SCAN_DEFAULTS = {
+  minBars: 5,        // min days in the range
+  maxBars: 60,       // the range is looked for up to this many days back
+  maxPct: 10,        // max range height, % of the range bottom
+  basis: 'close',    // 'close': closing prices set the range; 'hl': highs and lows
+  topGap: 2,         // the range top must be set at least this many bars before the breakout bar (1 = off)
+  recent: 5,         // show breakouts from the last N daily bars (1 = only the latest bar)
+  minBreakPct: 0,    // the breakout close must be at least this % above the range top
+  maxAbovePct: 0,    // skip symbols now more than this % above the range top (0 = off)
+  nearPct: 0,        // also list symbols closing within this % below the range top (0 = off)
+  minPrice: 5,
+  minAvgVol: 0,      // average daily volume (20 days), shares
+  minRelVol: 0,      // breakout bar volume / 20-day average (0 = off)
+  drawBox: true,     // draw the range on the chart when a result is opened
+};
+
+const val = (b, basis, side) => (basis === 'hl' ? (side === 'hi' ? b.high : b.low) : b.close);
+
+// The range made by bars[..end] (end included), going back while it fits the band.
+export function findRange(bars, end, o) {
+  if (end < 0) return null;
+  let hi = -Infinity, lo = Infinity, hiIdx = end, start = end;
+  for (let j = end; j >= 0 && end - j < o.maxBars; j--) {
+    const h = val(bars[j], o.basis, 'hi'), l = val(bars[j], o.basis, 'lo');
+    const nh = Math.max(hi, h), nl = Math.min(lo, l);
+    if (!(nl > 0) || (nh - nl) / nl * 100 > o.maxPct) break;
+    if (h >= hi) hiIdx = j; // ties: the earlier bar sets the top
+    hi = nh; lo = nl; start = j;
+  }
+  const len = end - start + 1;
+  if (len < o.minBars || hi === -Infinity) return null;
+  return { start, end, hi, lo, hiIdx, len, pct: (hi - lo) / lo * 100 };
+}
+
+const avgVol = (bars, end, n = 20) => {
+  let s = 0, c = 0;
+  for (let j = end; j >= 0 && c < n; j--, c++) s += bars[j].volume || 0;
+  return c ? s / c : 0;
+};
+
+// One symbol. live: the newest bar is today's and the session is still open.
+export function scanBars(bars, opts = {}, live = false) {
+  const o = { ...SCAN_DEFAULTS, ...opts };
+  const n = bars.length;
+  if (n < o.minBars + 2) return null;
+  const last = bars[n - 1];
+  const av = avgVol(bars, n - 2);
+  if (last.close < o.minPrice || av < o.minAvgVol) return null;
+  const base = { close: last.close, avgVol: av, lastTime: last.time };
+  for (let k = 0; k < Math.max(1, o.recent); k++) {
+    const i = n - 1 - k; if (i < 1) break;
+    const R = findRange(bars, i - 1, o); if (!R) continue;
+    const b = bars[i];
+    if (i - R.hiIdx < o.topGap) continue;
+    if (!(b.close > R.hi * (1 + o.minBreakPct / 100))) continue;
+    if (!(last.close > R.hi)) continue; // fell back into the range since
+    const above = (last.close - R.hi) / R.hi * 100;
+    if (o.maxAbovePct > 0 && above > o.maxAbovePct) continue;
+    const a = avgVol(bars, i - 1); const relVol = a ? (b.volume || 0) / a : 0;
+    if (o.minRelVol > 0 && relVol < o.minRelVol) continue;
+    return { ...base, status: k === 0 ? (live ? 'live' : 'breakout') : 'recent', ago: k, hi: R.hi, lo: R.lo, pct: R.pct, days: R.len,
+      dist: above, relVol, startTime: bars[R.start].time, endTime: bars[R.end].time, breakTime: b.time };
+  }
+  if (o.nearPct > 0) {
+    const R = findRange(bars, n - 2, o);
+    if (R && last.close <= R.hi && last.close >= R.lo && n - 1 - R.hiIdx >= o.topGap) {
+      const dist = (last.close - R.hi) / R.hi * 100;
+      if (-dist <= o.nearPct) {
+        const relVol = av ? (last.volume || 0) / av : 0;
+        if (!(o.minRelVol > 0 && relVol < o.minRelVol)) {
+          return { ...base, status: 'near', ago: 0, hi: R.hi, lo: R.lo, pct: R.pct, days: R.len, dist, relVol,
+            startTime: bars[R.start].time, endTime: bars[R.end].time, breakTime: null };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+// Is a daily bar (stamped at noon UTC of its trading date) today's, with the New York session still open?
+const nyFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+function sessionOpenBar(t) {
+  const p = Object.fromEntries(nyFmt.formatToParts(new Date()).map((x) => [x.type, x.value]));
+  const today = `${p.year}-${p.month}-${p.day}`;
+  const barDay = new Date(t * 1000).toISOString().slice(0, 10);
+  const min = Number(p.hour) * 60 + Number(p.minute);
+  return barDay === today && min < 16 * 60;
+}
+
+const STATUS = {
+  live: ['Breaking out', 'Today\'s price is above the range top, but the day has not closed yet'],
+  breakout: ['Breakout', 'The latest daily close is above the range top'],
+  recent: ['Broke out', 'Closed above the range top in the last few days and is still above it'],
+  near: ['Near top', 'Closing just under the range top'],
+};
+const STATUS_ORDER = { breakout: 0, live: 1, recent: 2, near: 3 };
+const COLS = [
+  ['symbol', 'Symbol'], ['status', 'Status'], ['close', 'Close'], ['hi', 'Range top'], ['lo', 'Range bottom'],
+  ['pct', 'Range %'], ['days', 'Days'], ['dist', 'From top'], ['relVol', 'Rel vol'], ['avgVol', 'Avg vol'],
+];
+const fmtDate = (t) => new Date(t * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+
+// ===================== the panel =====================
+// ctx: { S, save, getActive, getFeed, symState, tfById, toast, addWatchlist(name, syms) }
+export function initScanner(ctx) {
+  const { S } = ctx;
+  S.scan = { open: false, h: 280, source: 'wl:' + S.wlName, custom: '', sort: { key: 'status', dir: 1 }, ...(S.scan || {}) };
+  S.scan.opts = { ...SCAN_DEFAULTS, ...(S.scan.opts || {}) };
+  let results = [], errors = {}, running = 0, ttLists = null, lastSource = '', lastAt = null;
+
+  const wrap = $('#chartWrap');
+  const panel = el('section', { id: 'scanPanel', class: 'hidden' });
+  panel.innerHTML = `
+    <div class="sc-grip" title="Drag to resize"></div>
+    <div class="sc-head">
+      <b>Range breakout scanner</b>
+      <select id="scSource" title="Symbols to scan"></select>
+      <input id="scCustom" class="hidden" placeholder="Symbols: AAPL, MSFT NVDA…" spellcheck="false" autocomplete="off" />
+      <button class="btn primary" id="scRun">Scan</button>
+      <button class="tb-btn" id="scSetBtn" title="Scanner settings"><span class="ic small" data-icon="settings"></span>Settings</button>
+      <span id="scMsg" class="muted"></span>
+      <span class="spacer"></span>
+      <button class="tb-btn" id="scSave" title="Put the results in a watchlist called &quot;Breakouts&quot;">Save as watchlist</button>
+      <button class="x" id="scClose" title="Close the scanner">×</button>
+    </div>
+    <form id="scSettings" class="sc-set hidden"></form>
+    <div class="sc-table"><table><thead><tr></tr></thead><tbody></tbody></table>
+      <div class="sc-empty muted"></div></div>`;
+  wrap.append(panel); hydrateIcons(panel);
+  const set = $('#scSettings');
+
+  // ---- settings form ----
+  const F = [
+    ['minBars', 'Min days in range', 'number', 'At least this many daily bars must sit inside the range before the breakout'],
+    ['maxPct', 'Max range height %', 'number', 'Range top vs bottom, as % of the bottom. Smaller = tighter ranges only'],
+    ['basis', 'Range from', 'select', 'Closing prices (wicks may poke out) or the bar highs and lows'],
+    ['topGap', 'Top set ≥ N bars before', 'number', 'Skips steady grinds up: the range top must be set at least this many bars before the breakout bar (1 = off)'],
+    ['recent', 'Breakouts in last N days', 'number', '1 = only breakouts on the latest daily bar'],
+    ['minBreakPct', 'Close above top by ≥ %', 'number', 'How far the breakout close must be above the range top (0 = any close above)'],
+    ['maxAbovePct', 'Skip if > % above top', 'number', 'Leave out symbols that already ran this far above the range (0 = off)'],
+    ['nearPct', 'Also show within % of top', 'number', 'Also list symbols closing just under the range top (0 = off)'],
+    ['minPrice', 'Min price', 'number', ''],
+    ['minAvgVol', 'Min avg volume', 'number', '20-day average daily volume, shares (0 = off)'],
+    ['minRelVol', 'Min rel volume', 'number', 'Breakout bar volume vs its 20-day average, e.g. 1.5 (0 = off)'],
+    ['drawBox', 'Draw range on chart', 'checkbox', 'Draw the range as a rectangle when you open a result (replaces the last one drawn by the scanner)'],
+  ];
+  function renderSettings() {
+    set.innerHTML = '';
+    for (const [k, lab, type, tip] of F) {
+      const L = el('label', { title: tip, class: type === 'checkbox' ? 'row' : '' });
+      let inp;
+      if (type === 'select') {
+        inp = el('select', {}, '<option value="close">Closes</option><option value="hl">Highs / lows</option>');
+        inp.value = S.scan.opts[k];
+      } else if (type === 'checkbox') {
+        inp = el('input', { type: 'checkbox' }); inp.checked = !!S.scan.opts[k];
+      } else {
+        inp = el('input', { type: 'number', step: 'any', min: '0' }); inp.value = S.scan.opts[k];
+      }
+      inp.dataset.k = k;
+      inp.addEventListener('change', () => {
+        S.scan.opts[k] = type === 'checkbox' ? inp.checked : type === 'select' ? inp.value : Math.max(0, Number(inp.value) || 0);
+        if (k === 'minBars' || k === 'recent' || k === 'topGap') S.scan.opts[k] = Math.max(1, Math.round(S.scan.opts[k]));
+        ctx.save(); rescore();
+      });
+      if (type === 'checkbox') L.append(inp, lab); else L.append(lab, inp);
+      set.append(L);
+    }
+    const reset = el('button', { type: 'button', class: 'btn' }, 'Reset to defaults');
+    reset.addEventListener('click', () => { S.scan.opts = { ...SCAN_DEFAULTS }; ctx.save(); renderSettings(); rescore(); });
+    set.append(reset);
+  }
+
+  // ---- symbol sources ----
+  async function loadTtLists() {
+    if (ctx.getFeed()?.mode !== 'live') { ttLists = null; return; }
+    try {
+      const r = await fetch('/api/tt/watchlists'); const d = await r.json();
+      ttLists = r.ok ? d : null;
+    } catch { ttLists = null; }
+  }
+  function renderSources() {
+    const s = $('#scSource'); const cur = S.scan.source;
+    const opt = (v, t) => `<option value="${v.replace(/"/g, '&quot;')}">${t.replace(/</g, '&lt;')}</option>`;
+    let h = '<optgroup label="Watchlists in this app">' + Object.keys(S.watchlists).sort((a, b) => a.localeCompare(b))
+      .map((n) => opt('wl:' + n, `${n} (${(n === S.wlName ? S.watchlist : S.watchlists[n]).length})`)).join('') + '</optgroup>';
+    if (ttLists?.mine?.length) h += '<optgroup label="tastytrade: my watchlists">' + ttLists.mine.map((w) => opt('tt:' + w.name, `${w.name}${w.count != null ? ` (${w.count})` : ''}`)).join('') + '</optgroup>';
+    if (ttLists?.public?.length) h += '<optgroup label="tastytrade: ready-made lists">' + ttLists.public.map((w) => opt('ttp:' + w.name, `${w.name}${w.count ? ` (${w.count})` : ''}`)).join('') + '</optgroup>';
+    h += opt('custom', 'Type symbols…');
+    s.innerHTML = h;
+    s.value = cur;
+    if (s.value !== cur) { // the saved list is gone (or tastytrade is not connected now)
+      if (/^ttp?:/.test(cur) && !ttLists) s.insertAdjacentHTML('beforeend', opt(cur, `${cur.replace(/^ttp?:/, '')} (tastytrade)`));
+      else S.scan.source = 'wl:' + S.wlName;
+      s.value = S.scan.source;
+    }
+    $('#scCustom').classList.toggle('hidden', s.value !== 'custom');
+  }
+  async function sourceSymbols() {
+    const src = S.scan.source;
+    if (src.startsWith('wl:')) { const n = src.slice(3); return [...((n === S.wlName ? S.watchlist : S.watchlists[n]) || [])]; }
+    if (src === 'custom') return [...new Set(S.scan.custom.toUpperCase().split(/[\s,;]+/).filter(Boolean))];
+    const pub = src.startsWith('ttp:');
+    const r = await fetch(`/api/tt/watchlist?name=${encodeURIComponent(src.slice(pub ? 4 : 3))}${pub ? '&public=1' : ''}`);
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'could not load the tastytrade watchlist');
+    return d.symbols;
+  }
+
+  // ---- scanning ----
+  let barsBySym = new Map();
+  async function fetchBars(syms, onProgress) {
+    const feed = ctx.getFeed();
+    const out = new Map(); const errs = {};
+    if (feed?.mode === 'demo') {
+      const tf = ctx.tfById('D');
+      for (const s of syms) { try { const info = await feed.resolve(s); out.set(s, feed.generate({ ...info, kind: info.kind || 'equity' }, tf, true).slice(-150)); } catch (e) { errs[s] = e.message; } }
+      return { out, errs, source: 'demo data' };
+    }
+    let source = '';
+    for (let i = 0; i < syms.length; i += 30) {
+      const chunk = syms.slice(i, i + 30);
+      const r = await fetch('/api/scan/bars?symbols=' + encodeURIComponent(chunk.join(',')));
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+      source = d.source;
+      for (const [s, b] of Object.entries(d.bars || {})) out.set(s, b);
+      Object.assign(errs, d.errors || {});
+      onProgress(Math.min(syms.length, i + chunk.length), syms.length);
+    }
+    return { out, errs, source };
+  }
+  async function run() {
+    const seq = ++running;
+    const msg = $('#scMsg');
+    msg.textContent = 'Loading symbols…';
+    let syms;
+    try { syms = (await sourceSymbols()).filter((s) => !/\s/.test(s)); }
+    catch (e) { if (seq === running) msg.textContent = e.message; return; }
+    if (!syms.length) { msg.textContent = 'That list has no symbols.'; results = []; renderTable(); return; }
+    msg.textContent = `Scanning ${syms.length} symbols…`;
+    $('#scRun').disabled = true;
+    try {
+      const { out, errs, source } = await fetchBars(syms, (k, n) => { if (seq === running) msg.textContent = `Scanning… ${k} of ${n}`; });
+      if (seq !== running) return;
+      barsBySym = out; errors = errs; lastSource = source; lastAt = new Date();
+      rescore();
+    } catch (e) { if (seq === running) msg.textContent = `Scan failed: ${e.message}`; }
+    finally { if (seq === running) $('#scRun').disabled = false; }
+  }
+  function rescore() {
+    results = [];
+    for (const [sym, bars] of barsBySym) {
+      if (!bars?.length) continue;
+      const live = sessionOpenBar(bars[bars.length - 1].time);
+      const r = scanBars(bars, S.scan.opts, live);
+      if (r) results.push({ symbol: sym, ...r });
+    }
+    if (lastAt) {
+      const nErr = Object.keys(errors).length;
+      $('#scMsg').textContent = `${results.length} of ${barsBySym.size} match · ${lastSource} · ${lastAt.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}${nErr ? ` · ${nErr} not found` : ''}`;
+      $('#scMsg').title = nErr ? Object.entries(errors).map(([s, e]) => `${s}: ${e}`).join('\n') : '';
+    }
+    renderTable();
+  }
+
+  // ---- results table ----
+  function sorted() {
+    const { key, dir } = S.scan.sort;
+    const v = (r) => (key === 'status' ? STATUS_ORDER[r.status] * 100 + r.ago : key === 'symbol' ? r.symbol : r[key]);
+    return results.slice().sort((a, b) => {
+      const x = v(a), y = v(b);
+      const c = typeof x === 'string' ? x.localeCompare(y) : (x ?? -Infinity) - (y ?? -Infinity);
+      return (c || b.relVol - a.relVol) * dir;
+    });
+  }
+  function renderTable() {
+    const head = panel.querySelector('thead tr'); head.innerHTML = '';
+    for (const [k, lab] of COLS) {
+      const on = S.scan.sort.key === k;
+      const th = el('th', { class: on ? 'on' : '', title: 'Sort' }, `${lab}${on ? `<i>${S.scan.sort.dir > 0 ? '▲' : '▼'}</i>` : ''}`);
+      th.addEventListener('click', () => {
+        S.scan.sort = on ? { key: k, dir: -S.scan.sort.dir } : { key: k, dir: ['symbol', 'status'].includes(k) ? 1 : -1 };
+        ctx.save(); renderTable();
+      });
+      head.append(th);
+    }
+    const body = panel.querySelector('tbody'); body.innerHTML = '';
+    const act = ctx.getActive()?.info?.symbol;
+    for (const r of sorted()) {
+      const [lab, tip] = STATUS[r.status];
+      const when = r.status === 'recent' ? ` · ${fmtDate(r.breakTime)}` : '';
+      const tr = el('tr', { class: r.symbol === act ? 'cur' : '', title: `Range ${fmtDate(r.startTime)} – ${fmtDate(r.endTime)}${r.breakTime ? `, breakout ${fmtDate(r.breakTime)}` : ''}` });
+      tr.innerHTML = `<td class="sym">${r.symbol}</td><td><span class="sc-st ${r.status}" title="${tip}">${lab}</span><span class="muted">${when}</span></td>
+        <td>${fmtPrice(r.close)}</td><td>${fmtPrice(r.hi)}</td><td>${fmtPrice(r.lo)}</td><td>${r.pct.toFixed(1)}%</td><td>${r.days}</td>
+        <td class="${r.dist >= 0 ? 'up' : 'down'}">${r.dist >= 0 ? '+' : ''}${r.dist.toFixed(1)}%</td>
+        <td class="${r.relVol >= 1.5 ? 'up' : ''}">${r.relVol ? r.relVol.toFixed(2) + '×' : ''}</td><td>${r.avgVol ? fmtVol(r.avgVol) : ''}</td>`;
+      tr.addEventListener('click', () => openResult(r));
+      body.append(tr);
+    }
+    const empty = panel.querySelector('.sc-empty');
+    empty.textContent = results.length ? '' : lastAt ? 'No breakouts in this list with these settings. Try a longer list, or loosen the settings (bigger max range height, more days to look back).' : 'Pick a list and press Scan. Daily bars only: a breakout is a daily close above a multi-day range.';
+    $('#scSave').disabled = !results.length;
+  }
+
+  // ---- open a result on the active chart ----
+  function openResult(r) {
+    const p = ctx.getActive(); if (!p) return;
+    if (S.scan.opts.drawBox) {
+      const ss = ctx.symState(r.symbol);
+      ss.drawings = ss.drawings.filter((d) => !d.scan);
+      const end = r.breakTime || r.lastTime;
+      ss.drawings.push({ id: uid(), type: 'rect', scan: true, pane: p.cfg.id, color: '#2962ff', width: 1,
+        pts: [{ t: r.startTime - 43200, p: r.hi }, { t: end + 43200, p: r.lo }] });
+      ctx.save();
+    }
+    if (p.tf.id !== 'D') p.setTimeframe('D');
+    if (p.info.symbol !== r.symbol) p.loadSymbol(r.symbol);
+    else p.drawings.load(p.myDrawings());
+    setTimeout(renderTable, 50);
+  }
+
+  // ---- open / close / resize ----
+  function show(open) {
+    S.scan.open = open; ctx.save();
+    panel.classList.toggle('hidden', !open);
+    wrap.classList.toggle('scan-open', open);
+    wrap.style.setProperty('--scan-h', `${S.scan.h}px`);
+    $('#scanBtn')?.classList.toggle('on', open);
+    if (open) { renderSources(); renderTable(); loadTtLists().then(renderSources); }
+  }
+  $('#scSource').addEventListener('change', (e) => { S.scan.source = e.target.value; ctx.save(); $('#scCustom').classList.toggle('hidden', e.target.value !== 'custom'); if (e.target.value === 'custom') $('#scCustom').focus(); });
+  $('#scCustom').value = S.scan.custom;
+  $('#scCustom').addEventListener('input', (e) => { S.scan.custom = e.target.value; ctx.save(); });
+  $('#scCustom').addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') run(); });
+  set.addEventListener('keydown', (e) => e.stopPropagation()); // typing a number must not open the symbol search
+  $('#scRun').addEventListener('click', run);
+  $('#scSetBtn').addEventListener('click', () => { set.classList.toggle('hidden'); $('#scSetBtn').classList.toggle('on', !set.classList.contains('hidden')); });
+  $('#scClose').addEventListener('click', () => show(false));
+  $('#scSave').addEventListener('click', () => { const syms = sorted().map((r) => r.symbol); if (syms.length) ctx.addWatchlist('Breakouts', syms); renderSources(); });
+  panel.querySelector('.sc-grip').addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    const y0 = e.clientY, h0 = S.scan.h, max = wrap.clientHeight - 120;
+    const move = (ev) => { S.scan.h = Math.max(140, Math.min(max, h0 + (y0 - ev.clientY))); wrap.style.setProperty('--scan-h', `${S.scan.h}px`); };
+    const up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up); ctx.save(); };
+    addEventListener('pointermove', move); addEventListener('pointerup', up);
+  });
+  renderSettings();
+  show(!!S.scan.open);
+  return { toggle: () => show(!S.scan.open), refreshSources: () => S.scan.open && renderSources(), highlight: () => S.scan.open && renderTable() };
+}
