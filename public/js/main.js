@@ -3,6 +3,7 @@ import { symbolKind, theme, ink } from './util.js';
 import { TIMEFRAMES, tfById, ICONS, hydrateIcons, $, $$, el, uid, fmtPrice, decimalsFor, fmtVol, TZ_CHOICES, fmtTick, fmtCrosshair, sessionKeyFn, parts, cleanPrints, futureTimes, fillTickWeights } from './util.js';
 import { TastyFeed, FreeFeed, PublicFeed, DemoFeed } from './datafeed.js';
 import { INDICATORS, CATEGORIES, defaults } from './indicators.js';
+import { initScanner } from './scanner.js';
 import { Drawings, DRAW_TOOLS, SPECIAL_TOOLS, DRAW_COLORS, STYLED_TYPES, LABEL_TYPES, hasPriceLabel, LINE_STYLES, LINE_WIDTHS, dashFor } from './drawings.js';
 
 // ===================== layouts =====================
@@ -125,6 +126,7 @@ let feed = null;
 const quotes = new Map();
 const panes = [];        // ChartPane instances currently shown
 let active = null;       // the chart the top bar, toolbar and watchlist act on
+let scanner = null;      // the range breakout scanner panel (scanner.js)
 let maximized = null;    // a chart temporarily filling the whole layout
 let syncing = false;     // guards against sync feedback loops
 const drawFlags = { magnet: false, locked: false, hidden: false };
@@ -285,7 +287,12 @@ class ChartPane {
         }
         const i = Math.floor(l), f = l - i; return Math.round(bars[i].time + f * (bars[i + 1].time - bars[i].time));
       },
-      timeToX(t) { return self.chart.timeScale().logicalToCoordinate(coords.timeToLogical(t)); },
+      timeToX(t) {
+        // the chart only places whole logical indexes, so a time between two bars is interpolated
+        const ts = self.chart.timeScale(), l = coords.timeToLogical(t), a = Math.floor(l);
+        const xa = ts.logicalToCoordinate(a); if (l === a || xa == null) return xa;
+        const xb = ts.logicalToCoordinate(a + 1); return xb == null ? xa : xa + (xb - xa) * (l - a);
+      },
       xToLogical(x) { return self.chart.timeScale().coordinateToLogical(x) ?? 0; },
       xToTime(x) { return coords.logicalToTime(Math.round(coords.xToLogical(x))); },
       barAt(t) { const l = Math.round(coords.timeToLogical(t)); return self.bars[l] || null; },
@@ -557,7 +564,7 @@ class ChartPane {
     this.cfg.symbol = sym; save();
     this.drawings.load(this.myDrawings());
     this.subscribe();
-    if (this === active) { renderTopbar(); renderWatchlist(); }
+    if (this === active) { renderTopbar(); renderWatchlist(); scanner?.highlight(); }
     if (S.sync.symbol && !fromSync) for (const p of panes) if (p !== this && p.cfg.symbol !== sym) p.loadSymbol(sym, true);
   }
   setTimeframe(id, fromSync = false) {
@@ -1962,7 +1969,17 @@ async function boot() {
   renderSavedBtn(); renderAlertsBtn(); alertsChanged.syms = alertSymbols().join(',');
   if (WIN === 'main') reopenWindows();
   refreshQuoteSubs();
+  scanner = initScanner({
+    S, save, symState, tfById, toast, getActive: () => active, getFeed: () => feed,
+    addWatchlist: (name, syms) => {
+      S.watchlists[S.wlName] = S.watchlist; S.watchlists[name] = [...syms];
+      if (S.wlName === name) S.watchlist = S.watchlists[name];
+      switchWatchlist(name); toast(`Saved ${syms.length} symbols to the watchlist "${name}"`, 2500);
+    },
+  });
 }
+// Range breakout scanner (the panel under the charts); see scanner.js
+$('#scanBtn').addEventListener('click', () => scanner?.toggle());
 // Update notice: "Update available" in the status bar, once per new version,
 // until the person dismisses it. Nothing is downloaded by itself.
 async function checkUpdate() {

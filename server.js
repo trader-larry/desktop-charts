@@ -852,6 +852,51 @@ async function versionInfo() {
   return { ...out, latest, url, update: !!latest && isNewer(latest, current) };
 }
 
+// ---------------- Range breakout scanner ----------------
+// Daily bars for the scanner: Public.com when it is the data source, else free Yahoo data (stocks up to
+// 15 minutes delayed, which is fine for daily closes). A few symbols at a time, to be gentle with the APIs.
+async function scanBars(syms, days) {
+  const since = Math.floor(Date.now() / 1000) - Math.min(400, Math.max(30, days)) * 86400;
+  const bars = {}, errors = {};
+  const one = async (s) => {
+    try {
+      let b = usePublic() ? await pubBars(s, 'D', { since }) : (await yfBars(s, 'D', { since })).bars;
+      b = b.filter((x) => x.time >= since);
+      bars[s] = b.map((x) => ({ time: x.time, open: x.open, high: x.high, low: x.low, close: x.close, volume: x.volume }));
+    } catch (e) { errors[s] = e.message; }
+  };
+  for (let i = 0; i < syms.length; i += 6) await Promise.all(syms.slice(i, i + 6).map(one));
+  return { source: usePublic() ? 'Public.com' : 'Yahoo Finance (delayed)', bars, errors };
+}
+
+// tastytrade watchlists: your own ("/watchlists") and tastytrade's ready-made lists ("/public-watchlists",
+// e.g. tasty IVR, tasty Earnings). Only stocks, ETFs, indexes, futures and crypto are kept (no options).
+const SCAN_TYPES = ['Equity', 'Future', 'Cryptocurrency', 'Index'];
+function wlSymbols(entries) {
+  const out = [];
+  for (const e of entries || []) {
+    const sym = String(e.symbol || '').trim().toUpperCase();
+    const type = e['instrument-type'] || 'Equity';
+    if (!sym || /\s/.test(sym) || (type && !SCAN_TYPES.includes(type))) continue;
+    if (!out.includes(sym)) out.push(sym);
+  }
+  return out;
+}
+async function ttWatchlists() {
+  const [mine, pub] = await Promise.all([
+    tt('/watchlists').then((d) => d.items || []).catch(() => []),
+    tt('/public-watchlists?counts-only=true').then((d) => d.items || []).catch(() => []),
+  ]);
+  return {
+    mine: mine.map((w) => ({ name: w.name, count: wlSymbols(w['watchlist-entries']).length })),
+    public: pub.map((w) => ({ name: w.name, count: w['total-count'] ?? w.count ?? ((w['watchlist-entries'] || []).length || null) })),
+  };
+}
+async function ttWatchlist(name, isPublic) {
+  const d = await tt(`/${isPublic ? 'public-watchlists' : 'watchlists'}/${encodeURIComponent(name)}`);
+  return { name: d.name || name, symbols: wlSymbols(d['watchlist-entries']) };
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const p = url.pathname;
@@ -927,6 +972,19 @@ const server = http.createServer(async (req, res) => {
         out.push(...await Promise.all(syms.slice(i, i + 6).map((s) => yfQuote(s).catch(() => ({ symbol: s })))));
       }
       return send(res, 200, out);
+    }
+    // Range breakout scanner: daily bars for many symbols at once, and tastytrade watchlists to scan.
+    if (p === '/api/scan/bars') {
+      const syms = (url.searchParams.get('symbols') || '').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean).slice(0, 60);
+      return send(res, 200, await scanBars(syms, Number(url.searchParams.get('days')) || 150));
+    }
+    if (p === '/api/tt/watchlists') {
+      if (!isConfigured()) return send(res, 400, { error: 'tastytrade is not connected' });
+      return send(res, 200, await ttWatchlists());
+    }
+    if (p === '/api/tt/watchlist') {
+      if (!isConfigured()) return send(res, 400, { error: 'tastytrade is not connected' });
+      return send(res, 200, await ttWatchlist(url.searchParams.get('name') || '', url.searchParams.get('public') === '1'));
     }
     if (p === '/api/version') return send(res, 200, await versionInfo());
     if (p === '/api/expected-move') return send(res, 200, await expectedMove(url.searchParams.get('symbol')));
