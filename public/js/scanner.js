@@ -437,7 +437,7 @@ export function initScanner(ctx) {
   $('#scCustom').addEventListener('input', (e) => { S.scan.custom = e.target.value; ctx.save(); });
   $('#scCustom').addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') run(); });
   set.addEventListener('keydown', (e) => e.stopPropagation()); // typing a number must not open the symbol search
-  $('#scRun').addEventListener('click', run);
+  $('#scRun').addEventListener('click', () => run());
   $('#scSetBtn').addEventListener('click', () => { set.classList.toggle('hidden'); $('#scSetBtn').classList.toggle('on', !set.classList.contains('hidden')); });
   $('#scClose').addEventListener('click', () => show(false));
   $('#scClear').addEventListener('click', () => {
