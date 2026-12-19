@@ -565,6 +565,7 @@ class ChartPane {
     this.drawings.load(this.myDrawings());
     this.subscribe();
     if (this === active) { renderTopbar(); renderWatchlist(); scanner?.highlight(); }
+    chartSymbolsChanged();
     if (S.sync.symbol && !fromSync) for (const p of panes) if (p !== this && p.cfg.symbol !== sym) p.loadSymbol(sym, true);
   }
   setTimeframe(id, fromSync = false) {
@@ -1608,12 +1609,22 @@ $('#symbolBtn').addEventListener('click', () => openSymbol());
 
 // ===================== watchlist =====================
 const resolved = new Map();
+// Quotes stream for the watchlist on screen, alert symbols and the symbols on the charts (so the box under
+// the watchlist has change, bid/ask and volume for a chart symbol that isn't in the list).
+let quoteSubSeq = 0, quoteSubT = null;
 async function refreshQuoteSubs() {
-  const infos = [];
-  await Promise.all([...new Set([...S.watchlist, ...alertSymbols()])].map(async (s) => {
+  if (!feed) return;
+  const seq = ++quoteSubSeq; const infos = [];
+  const chartSyms = panes.map((p) => p.cfg?.symbol).filter(Boolean);
+  await Promise.all([...new Set([...S.watchlist, ...alertSymbols(), ...chartSyms])].map(async (s) => {
     try { if (!resolved.has(s)) resolved.set(s, await feed.resolve(s)); infos.push(resolved.get(s)); } catch (e) { console.warn('resolve', s, e.message); }
   }));
-  feed.setQuoteSymbols(infos);
+  if (seq === quoteSubSeq) feed.setQuoteSymbols(infos); // a newer call is on its way: let it win
+}
+// a chart changed symbol: subscribe its quotes too (batched, a layout can load 24 charts at once)
+function chartSymbolsChanged() {
+  if (S.watchlist.includes(active?.cfg?.symbol) && panes.every((p) => S.watchlist.includes(p.cfg.symbol))) return;
+  clearTimeout(quoteSubT); quoteSubT = setTimeout(refreshQuoteSubs, 300);
 }
 // ---- watchlist columns (the ⋮ menu) ----
 const WL_COLS = [['last', 'Last', 'Last', '1fr'], ['chg', 'Change', 'Chg', '.8fr'], ['pct', 'Change %', 'Chg%', '.8fr'], ['vol', 'Volume', 'Vol', '.8fr'], ['ext', 'Extended hours', 'Ext', '.8fr']];
@@ -1690,7 +1701,45 @@ function wlAskName(title, def) {
 function switchWatchlist(name) {
   if (!S.watchlists[name]) return;
   S.watchlists[S.wlName] = S.watchlist; S.wlName = name; S.watchlist = S.watchlists[name];
-  save(); renderWatchlist(); refreshQuoteSubs();
+  pruneLinked();
+  save(); renderWatchlist(); refreshQuoteSubs(); scanner?.refreshSources();
+}
+// ---- tastytrade watchlists (yours and tastytrade's ready-made lists) in the list-name menu ----
+// They are not copied into the app: picking one loads its symbols from tastytrade, shows it read-only, and
+// it is dropped again when you switch to another list. Only the list on screen streams quotes.
+S.wlLinked ||= {}; // app list name -> { name (on tastytrade), pub (a ready-made list) }
+let ttWl = null, ttWlLoading = null;
+function pruneLinked() {
+  for (const k of Object.keys(S.wlLinked)) if (k !== S.wlName || !S.watchlists[k]) { if (k !== S.wlName) delete S.watchlists[k]; delete S.wlLinked[k]; }
+}
+const isLinked = (n = S.wlName) => !!S.wlLinked[n];
+async function loadTtWatchlists() {
+  if (feed?.mode !== 'live') return null;
+  if (ttWl) return ttWl;
+  ttWlLoading ||= fetch('/api/tt/watchlists').then((r) => (r.ok ? r.json() : null)).catch(() => null).then((d) => { ttWl = d; ttWlLoading = null; return d; });
+  return ttWlLoading;
+}
+async function fetchTtList(name, pub) {
+  const r = await fetch(`/api/tt/watchlist?name=${encodeURIComponent(name)}${pub ? '&public=1' : ''}`);
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+  return d.symbols || [];
+}
+async function openTtList(name, pub) {
+  toast(`Loading ${name} from tastytrade…`);
+  let syms; try { syms = await fetchTtList(name, pub); } catch (e) { toast(`${name}: ${e.message}`, 4000); return; }
+  hideToast();
+  let key = name; if (S.watchlists[key] && !S.wlLinked[key]) key = `${name} (tastytrade)`;
+  S.watchlists[S.wlName] = S.watchlist;
+  S.watchlists[key] = syms; S.wlLinked[key] = { name, pub: !!pub };
+  if (S.wlName === key) S.watchlist = syms;
+  switchWatchlist(key);
+}
+// the list on screen at startup is a tastytrade list: get its current symbols
+async function refreshLinkedList() {
+  const L = S.wlLinked[S.wlName]; if (!L) return;
+  if (feed?.mode !== 'live') return; // not connected now: keep the last symbols
+  try { const syms = await fetchTtList(L.name, L.pub); if (S.wlLinked[S.wlName] === L) { S.watchlist = S.watchlists[S.wlName] = syms; save(); renderWatchlist(); refreshQuoteSubs(); } } catch (e) { console.warn('tastytrade watchlist', e.message); }
 }
 function newWatchlist(copy) {
   const n = wlAskName(copy ? 'Copy of this watchlist, name' : 'New watchlist name', copy ? `${S.wlName} copy` : ''); if (!n) return;
@@ -1698,6 +1747,7 @@ function newWatchlist(copy) {
   if (!copy) openSymbol('', 'add');
 }
 function renameWatchlist() {
+  if (isLinked()) { alert('This list comes from tastytrade. Use "Make a copy…" to get a copy you can rename and edit.'); return; }
   const n = wlAskName('Rename watchlist', S.wlName); if (!n || n === S.wlName) return;
   const lists = {}; for (const [k, v] of Object.entries(S.watchlists)) lists[k === S.wlName ? n : k] = k === S.wlName ? S.watchlist : v;
   S.watchlists = lists; S.wlName = n; save(); renderWatchlist();
@@ -1716,8 +1766,8 @@ function renderWlListMenu() {
   item('Make a copy…', () => newWatchlist(true));
   item('Rename…', renameWatchlist);
   m.append(el('div', { class: 'dd-h' }, 'Watchlists'));
-  const many = Object.keys(S.watchlists).length > 1;
-  for (const n of Object.keys(S.watchlists).sort((a, b) => a.localeCompare(b))) {
+  const many = Object.keys(S.watchlists).filter((n) => !isLinked(n)).length > 1;
+  for (const n of Object.keys(S.watchlists).filter((n) => !isLinked(n)).sort((a, b) => a.localeCompare(b))) {
     const cnt = (n === S.wlName ? S.watchlist : S.watchlists[n]).length;
     const row = el('div', { class: 'saved-row' + (n === S.wlName ? ' on' : ''), title: `Show "${n}"` },
       `<span class="nm"></span><span class="meta">${cnt} symbol${cnt === 1 ? '' : 's'}</span>${many ? '<button class="del" title="Delete">×</button>' : ''}`);
@@ -1725,6 +1775,27 @@ function renderWlListMenu() {
     row.addEventListener('click', (e) => { if (e.target.closest('.del')) { e.stopPropagation(); deleteWatchlist(n); return; } $('#wlListDD').classList.remove('open'); switchWatchlist(n); });
     m.append(row);
   }
+  if (feed?.mode !== 'live') return;
+  if (!ttWl) {
+    m.append(el('div', { class: 'dd-h' }, 'tastytrade'), el('div', { class: 'saved-row muted' }, 'Loading…'));
+    loadTtWatchlists().then((d) => { if (d && $('#wlListDD').classList.contains('open')) renderWlListMenu(); else if (!d) m.lastChild.textContent = 'Could not load tastytrade watchlists'; });
+    return;
+  }
+  const cur = S.wlLinked[S.wlName];
+  const group = (title, list, pub) => {
+    if (!list?.length) return;
+    m.append(el('div', { class: 'dd-h' }, title));
+    for (const w of list) {
+      const on = cur && cur.name === w.name && cur.pub === pub;
+      const row = el('div', { class: 'saved-row' + (on ? ' on' : ''), title: `Show tastytrade's "${w.name}" (read-only)` },
+        `<span class="nm"></span><span class="meta">${w.count ? `${w.count} symbol${w.count === 1 ? '' : 's'}` : ''}</span>`);
+      row.querySelector('.nm').textContent = w.name;
+      row.addEventListener('click', () => { $('#wlListDD').classList.remove('open'); openTtList(w.name, pub); });
+      m.append(row);
+    }
+  };
+  group('tastytrade: my watchlists', ttWl.mine, false);
+  group('tastytrade: ready-made lists', ttWl.public, true);
 }
 $('#wlListBtn').addEventListener('click', (e) => { e.stopPropagation(); $('#wlDD').classList.remove('open'); renderWlListMenu(); $('#wlListDD').classList.toggle('open'); });
 $('#wlListMenu').addEventListener('click', (e) => e.stopPropagation());
@@ -1749,6 +1820,8 @@ function extLine(sym, q) {
 function renderWatchlist() {
   renderWlCols();
   $('#wlName').textContent = S.wlName;
+  $('#watchlist').classList.toggle('linked', isLinked());
+  $('#wlListBtn').title = isLinked() ? 'A tastytrade watchlist (read-only; "Make a copy…" to edit). Click to switch lists' : 'Switch, create or rename watchlists';
   const box = $('#wlRows'); box.innerHTML = '';
   const shown = new Set(panes.map((p) => p.info.symbol));
   const cols = WL_COLS.filter((c) => S.wlCols[c[0]]).map((c) => `<span class="${c[0]}"></span>`).join('');
@@ -1969,6 +2042,7 @@ async function boot() {
   renderSavedBtn(); renderAlertsBtn(); alertsChanged.syms = alertSymbols().join(',');
   if (WIN === 'main') reopenWindows();
   refreshQuoteSubs();
+  pruneLinked(); refreshLinkedList();
   scanner = initScanner({
     S, save, symState, tfById, toast, getActive: () => active, getFeed: () => feed,
     addWatchlist: (name, syms) => {
@@ -2001,4 +2075,4 @@ async function checkUpdate() {
 
 boot();
 checkUpdate();
-window.__charts = { WIN, newWindow, saveNow, openWins, chartImage, checkAlerts, openAlertDialog, get quotes() { return quotes; }, get panes() { return panes; }, get active() { return active; }, applyLayout, setActive, S, LAYOUTS };
+window.__charts = { get feed() { return feed; }, WIN, newWindow, saveNow, openWins, chartImage, checkAlerts, openAlertDialog, get quotes() { return quotes; }, get panes() { return panes; }, get active() { return active; }, applyLayout, setActive, S, LAYOUTS };
