@@ -54,7 +54,8 @@ That's the only thing to install; there are no npm packages.
    http://localhost:8787.
 
 **When tastytrade (or Public.com) is down.** If your login can't reach the broker, the app falls back to
-free delayed data and says so with an amber **Delayed (tastytrade down)** badge in the status bar, and the dot next to
+free delayed data and says so with an amber **Delayed (tastytrade down)** badge in the status bar (or **Delayed (tastytrade login rejected)** when tastytrade answers but refuses
+your saved token: make a new refresh token and paste it in Settings), and the dot next to
 each chart's symbol turns amber (green means real-time). It checks every minute whether the broker is back (click the badge to
 check now); when it is, the app saves your layout and reloads onto real-time data by itself. If the
 broker drops while you're already on real-time data, the app keeps retrying the stream (up to every 30 s).
