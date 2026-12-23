@@ -2016,6 +2016,14 @@ function setConn(state, text, label) {
 // While we're on fallback data because tastytrade (or Public.com) couldn't be reached, ask the server
 // every minute whether it's back. When it is, save everything and reload onto the real-time feed.
 const RECHECK_MS = 60000;
+// "Login rejected" (tastytrade answered but refused the saved token, e.g. revoked after a security
+// incident: needs a new refresh token in Settings) vs "down" (no answer or a server error on their side).
+function tastyReason(err) {
+  const rejected = !/\(5\d\d\)|Could not reach/i.test(err || '') && /\((400|401|403)\)|invalid_grant|invalid_client|unauthori[sz]ed|revoked|expired/i.test(err || '');
+  return rejected
+    ? { short: 'tastytrade login rejected', long: `tastytrade is reachable but refused your saved login, so this is free delayed data. Create a new refresh token on tastytrade's API page and paste it in Settings. tastytrade said: ${err}` }
+    : { short: 'tastytrade down', long: `Could not connect to tastytrade, showing free delayed data: ${err}` };
+}
 const recheck = { timer: null, busy: false };
 function startRecheck(want) {
   recheck.want = want; // 'live' (tastytrade) or 'public'
@@ -2035,6 +2043,7 @@ async function checkConnection(manual) {
       saveNow(); setTimeout(() => location.reload(), 1500);
       return;
     }
+    if (recheck.want === 'live' && st.error && connReason) { connReason = tastyReason(st.error); feed?.ok?.(); }
     if (manual) toast(`Still can't reach ${recheck.want === 'public' ? 'Public.com' : 'tastytrade'}: ${(recheck.want === 'public' ? st.publicError : st.error) || 'not available'}. Will keep checking every minute.`, 5000);
   } catch (e) { if (manual) toast('Could not check the connection: ' + e.message, 4000); }
   finally { recheck.busy = false; }
@@ -2088,12 +2097,12 @@ async function boot() {
     feed = new FreeFeed(); feed.onStatus = setConn;
     try { await feed.init(); } catch (e) { console.error(e); feed = null; }
     if (status.publicError) { connReason = { short: 'Public.com down', long: `Public.com connection failed, showing free delayed data: ${status.publicError}` }; startRecheck('public'); }
-    else if (status.configured && status.error && status.preferred !== 'free' && status.preferred !== 'public') { connReason = { short: 'tastytrade down', long: `tastytrade login failed, showing free delayed data: ${status.error}` }; startRecheck('live'); }
+    else if (status.configured && status.error && status.preferred !== 'free' && status.preferred !== 'public') { connReason = tastyReason(status.error); startRecheck('live'); }
     if (feed && connReason) setConn('err', connReason.long, `Delayed (${connReason.short})`);
   }
   if (!feed) {
     feed = new DemoFeed(); feed.onStatus = setConn; await feed.init();
-    if (status.configured && status.error && status.preferred !== 'free' && status.preferred !== 'public') { startRecheck('live'); setConn('err', `tastytrade login failed, showing demo data: ${status.error}`, 'Demo (tastytrade down)'); }
+    if (status.configured && status.error && status.preferred !== 'free' && status.preferred !== 'public') { startRecheck('live'); setConn('err', `tastytrade login failed, showing demo data: ${status.error}`, `Demo (${tastyReason(status.error).short})`); }
     else if (status.mode === 'free') setConn('demo', 'Free delayed data could not be reached (check your internet connection), so these are generated demo prices.', 'Demo (offline)');
   }
   feed.onQuote = (q) => { quotes.set(q.symbol, { ...(quotes.get(q.symbol) || {}), ...Object.fromEntries(Object.entries(q).filter(([, v]) => v != null && !Number.isNaN(v))) }); paintQuote(q.symbol); if (q.symbol === active?.info.symbol) renderDetail(); checkAlerts(q.symbol, alertPrice(quotes.get(q.symbol))); };
