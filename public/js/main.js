@@ -580,7 +580,7 @@ class ChartPane {
   renderLegend() {
     const L = this.legendEl; L.innerHTML = '';
     const multi = panes.length > 1;
-    const main = el('div', { class: 'l-main' }, `<span class="l-title" title="Change symbol">${this.info.symbol} · ${this.tf.id}</span>${feed?.mode === 'demo' ? '<span class="l-delayed" title="Generated demo prices, not real market data">Demo</span>' : feed?.mode === 'free' ? '<span class="l-delayed" title="Free delayed data: stocks up to 15 minutes behind, futures about 10">Delayed</span>' : ''}<span class="l-ohlc"></span>`);
+    const main = el('div', { class: 'l-main' }, `<span class="l-title" title="Change symbol">${this.info.symbol} · ${this.tf.id}</span>${feed?.mode === 'demo' ? '<span class="l-feed delayed" title="Demo data: generated prices, not real market data"></span>' : feed?.mode === 'free' ? '<span class="l-feed delayed" title="Delayed data: stocks up to 15 minutes behind, futures about 10"></span>' : feed ? '<span class="l-feed" title="Real-time data"></span>' : ''}<span class="l-ohlc"></span>`);
     main.querySelector('.l-title').addEventListener('click', (e) => { e.stopPropagation(); setActive(this); openSymbol(); });
     if (multi) {
       const mx = el('button', { class: 'l-max', title: maximized === this ? 'Restore layout (Alt+Enter)' : 'Maximize this chart (Alt+Enter)' }, `<span class="ic small">${maximized === this ? ICONS.restore : ICONS.maximize}</span>`);

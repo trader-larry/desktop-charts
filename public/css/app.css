@@ -124,7 +124,8 @@ code { background: var(--panel2); padding: 1px 4px; border-radius: 3px; }
 /* Delayed / demo data: a bright amber badge so it stands out from real-time data */
 #connText.delayed { background: var(--warn); color: #000; font-weight: 700; padding: 1px 8px; border-radius: 3px; letter-spacing: .02em; }
 #connText.clickable { cursor: pointer; }
-.legend .l-delayed { padding: 0 6px; border-radius: 3px; background: var(--warn); color: #000; font-size: 11px; font-weight: 700; line-height: 16px; pointer-events: auto; cursor: default; text-shadow: none; -webkit-font-smoothing: antialiased; }
+.legend .l-feed { align-self: center; width: 8px; height: 8px; border-radius: 50%; background: var(--up); pointer-events: auto; cursor: default; }
+.legend .l-feed.delayed { background: var(--warn); }
 
 #modalBack { position: fixed; inset: 0; background: var(--backdrop); z-index: 90; }
 .modal { position: fixed; z-index: 100; left: 50%; top: 8vh; transform: translateX(-50%); width: min(880px, 94vw); max-height: 84vh; display: flex; flex-direction: column;
