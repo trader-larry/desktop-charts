@@ -83,12 +83,19 @@ export class TastyFeed {
       if (this.ws !== ws) return;
       this.onStatus('err', 'Disconnected, reconnecting…', 'Reconnecting…');
       const wait = Math.min(30000, 1000 * 2 ** this.retry++);
-      setTimeout(() => this.connect(this.retry > 2).catch((e) => this.fail(e)), wait);
+      setTimeout(() => this.reconnect(), wait);
     };
     clearInterval(this.ka);
     this.ka = setInterval(() => this.send({ type: 'KEEPALIVE', channel: 0 }), 30000);
   }
   fail(e) { console.error(e); this.onStatus('err', e.message); }
+  // Keep trying (up to every 30 s) when tastytrade is down, instead of giving up after one failed attempt.
+  reconnect() {
+    this.connect(this.retry > 2).catch((e) => {
+      this.onStatus('err', `tastytrade unreachable, retrying: ${e.message}`, 'Reconnecting…');
+      setTimeout(() => this.reconnect(), Math.min(30000, 1000 * 2 ** this.retry++));
+    });
+  }
   send(o) { if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(o)); }
 
   async resolve(symbol) {

@@ -53,6 +53,12 @@ That's the only thing to install; there are no npm packages.
 3. In a terminal, `cd` into the `desktop-charts` folder and run `node server.js`, then open
    http://localhost:8787.
 
+**When tastytrade (or Public.com) is down.** If your login can't reach the broker, the app falls back to
+free delayed data and says so with an amber **Delayed (tastytrade down)** badge in the status bar and a
+**Delayed** tag on every chart. It checks every minute whether the broker is back (click the badge to
+check now); when it is, the app saves your layout and reloads onto real-time data by itself. If the
+broker drops while you're already on real-time data, the app keeps retrying the stream (up to every 30 s).
+
 **Data without any login.** Out of the box the app shows free delayed prices from Yahoo Finance:
 futures (`/ES`, `/NQ`, `/YM`, `/RTY`, `/GC`, `/SI`, `/CL`, the micros `/MES`, `/MNQ`, `/MGC` and more, as the
 continuous front month, about 10 minutes behind), stocks, ETFs, indexes and crypto. Charts and the

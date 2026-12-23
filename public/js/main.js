@@ -580,7 +580,7 @@ class ChartPane {
   renderLegend() {
     const L = this.legendEl; L.innerHTML = '';
     const multi = panes.length > 1;
-    const main = el('div', { class: 'l-main' }, `<span class="l-title" title="Change symbol">${this.info.symbol} · ${this.tf.id}${feed?.mode === 'demo' ? ' · Demo' : feed?.mode === 'free' ? ' · Delayed' : ''}</span><span class="l-ohlc"></span>`);
+    const main = el('div', { class: 'l-main' }, `<span class="l-title" title="Change symbol">${this.info.symbol} · ${this.tf.id}</span>${feed?.mode === 'demo' ? '<span class="l-delayed" title="Generated demo prices, not real market data">Demo</span>' : feed?.mode === 'free' ? '<span class="l-delayed" title="Free delayed data: stocks up to 15 minutes behind, futures about 10">Delayed</span>' : ''}<span class="l-ohlc"></span>`);
     main.querySelector('.l-title').addEventListener('click', (e) => { e.stopPropagation(); setActive(this); openSymbol(); });
     if (multi) {
       const mx = el('button', { class: 'l-max', title: maximized === this ? 'Restore layout (Alt+Enter)' : 'Maximize this chart (Alt+Enter)' }, `<span class="ic small">${maximized === this ? ICONS.restore : ICONS.maximize}</span>`);
@@ -1997,13 +1997,49 @@ $('#rthBtn').addEventListener('click', () => setRth(!S.rth));
 $('#tzBtn').addEventListener('click', () => { const i = TZ_CHOICES.findIndex((t) => t[0] === S.tz); setTz(TZ_CHOICES[(i + 1) % TZ_CHOICES.length][0]); });
 setInterval(() => { const p = parts(Date.now() / 1000, S.tz); $('#clock').textContent = `${p.weekday} ${p.day}/${p.month} ${p.hour}:${p.minute}`; }, 1000);
 // The status bar shows a short label; the full detail (feed, errors) stays in the hover tooltip.
+// Delayed or demo data gets a bright badge so it can't be mistaken for real-time prices.
 const CONN_LABELS = { live: 'Live', demo: 'Demo', connecting: 'Connecting…', err: 'Error' };
+let connReason = null; // why we fell back to delayed data (e.g. tastytrade unreachable); kept across feed polls
 function setConn(state, text, label) {
   $('#connDot').className = 'dot ' + (state === 'live' ? 'live' : state === 'demo' ? 'demo' : state === 'err' ? 'err' : '');
   const el = $('#connText');
-  el.textContent = label || CONN_LABELS[state] || text;
+  let shown = label || CONN_LABELS[state] || text;
+  if (connReason && shown === 'Delayed') { shown = `Delayed (${connReason.short})`; text = `${connReason.long}\n\n${text}`; }
+  if (recheck.timer && /^(Delayed|Demo)/.test(shown)) text += '\n\nChecking every minute for the connection to come back. Click to check now.';
+  el.textContent = shown;
+  const delayed = feed?.mode === 'free' || feed?.mode === 'demo' || /^(Delayed|Demo)/.test(shown);
+  el.classList.toggle('delayed', delayed);
+  if (delayed && state === 'live') $('#connDot').className = 'dot demo'; // amber, not green, for delayed data
   el.title = $('#connDot').title = text || '';
 }
+
+// While we're on fallback data because tastytrade (or Public.com) couldn't be reached, ask the server
+// every minute whether it's back. When it is, save everything and reload onto the real-time feed.
+const RECHECK_MS = 60000;
+const recheck = { timer: null, busy: false };
+function startRecheck(want) {
+  recheck.want = want; // 'live' (tastytrade) or 'public'
+  clearInterval(recheck.timer);
+  recheck.timer = setInterval(() => checkConnection(), RECHECK_MS);
+  $('#connText').classList.add('clickable');
+}
+async function checkConnection(manual) {
+  if (!recheck.timer || recheck.busy) return;
+  recheck.busy = true;
+  if (manual) toast('Checking the data connection…');
+  try {
+    const st = await fetch('/api/status').then((r) => r.json());
+    if (st.mode === recheck.want) {
+      clearInterval(recheck.timer); recheck.timer = null;
+      toast(`${recheck.want === 'public' ? 'Public.com' : 'tastytrade'} is reachable again. Switching to real-time data…`);
+      saveNow(); setTimeout(() => location.reload(), 1500);
+      return;
+    }
+    if (manual) toast(`Still can't reach ${recheck.want === 'public' ? 'Public.com' : 'tastytrade'}: ${(recheck.want === 'public' ? st.publicError : st.error) || 'not available'}. Will keep checking every minute.`, 5000);
+  } catch (e) { if (manual) toast('Could not check the connection: ' + e.message, 4000); }
+  finally { recheck.busy = false; }
+}
+$('#connText').addEventListener('click', () => checkConnection(true));
 
 // ===================== modals, toasts, keys =====================
 function openModal(sel) { closeModals(); $('#modalBack').classList.remove('hidden'); $(sel).classList.remove('hidden'); }
@@ -2051,12 +2087,13 @@ async function boot() {
   if (!feed && (status.mode === 'free' || status.mode === 'public' || (status.configured && status.error && !status.forcedDemo))) {
     feed = new FreeFeed(); feed.onStatus = setConn;
     try { await feed.init(); } catch (e) { console.error(e); feed = null; }
-    if (feed && status.publicError) setConn('err', `Public.com connection failed, showing free delayed data: ${status.publicError}`, 'Delayed (Public failed)');
-    else if (feed && status.configured && status.error && status.preferred !== 'free' && status.preferred !== 'public') setConn('err', `tastytrade login failed, showing free delayed data: ${status.error}`, 'Delayed (login failed)');
+    if (status.publicError) { connReason = { short: 'Public.com down', long: `Public.com connection failed, showing free delayed data: ${status.publicError}` }; startRecheck('public'); }
+    else if (status.configured && status.error && status.preferred !== 'free' && status.preferred !== 'public') { connReason = { short: 'tastytrade down', long: `tastytrade login failed, showing free delayed data: ${status.error}` }; startRecheck('live'); }
+    if (feed && connReason) setConn('err', connReason.long, `Delayed (${connReason.short})`);
   }
   if (!feed) {
     feed = new DemoFeed(); feed.onStatus = setConn; await feed.init();
-    if (status.configured && status.error) setConn('err', `tastytrade login failed, showing demo data: ${status.error}`, 'Demo (login failed)');
+    if (status.configured && status.error && status.preferred !== 'free' && status.preferred !== 'public') { startRecheck('live'); setConn('err', `tastytrade login failed, showing demo data: ${status.error}`, 'Demo (tastytrade down)'); }
     else if (status.mode === 'free') setConn('demo', 'Free delayed data could not be reached (check your internet connection), so these are generated demo prices.', 'Demo (offline)');
   }
   feed.onQuote = (q) => { quotes.set(q.symbol, { ...(quotes.get(q.symbol) || {}), ...Object.fromEntries(Object.entries(q).filter(([, v]) => v != null && !Number.isNaN(v))) }); paintQuote(q.symbol); if (q.symbol === active?.info.symbol) renderDetail(); checkAlerts(q.symbol, alertPrice(quotes.get(q.symbol))); };
