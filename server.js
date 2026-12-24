@@ -264,10 +264,16 @@ function cleanStray(bars) {
     const ok = (v) => { let c = 0; for (const x of nb) if (v >= Math.min(x.open, x.close) - tol && v <= Math.max(x.open, x.close) + tol && ++c >= need) return true; return false; };
     let { open, high, low, close } = b;
     const prev = i > 0 ? out[i - 1].close : null;
-    if (!ok(open)) open = prev ?? close;
-    if (!ok(close)) close = ok(open) ? open : prev ?? open;
-    if (!ok(high)) high = Math.max(open, close);
-    if (!ok(low)) low = Math.min(open, close);
+    if (n - 1 - i < 5) { // newest bars: keep open/close, trim only wicks far from both
+      const near = (v) => ok(v) || (v >= Math.min(open, close) - tol && v <= Math.max(open, close) + tol);
+      if (!near(high)) high = Math.max(open, close);
+      if (!near(low)) low = Math.min(open, close);
+    } else {
+      if (!ok(open)) open = prev ?? close;
+      if (!ok(close)) close = ok(open) ? open : prev ?? open;
+      if (!ok(high)) high = Math.max(open, close);
+      if (!ok(low)) low = Math.min(open, close);
+    }
     high = Math.max(high, open, close); low = Math.min(low, open, close);
     out[i] = { ...b, open, high, low, close };
   }
