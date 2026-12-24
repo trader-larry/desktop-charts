@@ -1873,7 +1873,9 @@ function renderDetail() {
   if (!active) return;
   const info = active.info, bars = active.bars;
   const d = $('#wlDetail'); const q = quotes.get(info.symbol) || {};
-  const last = bars[bars.length - 1]?.close ?? q.last;
+  // the price as traded: the uncleaned bar if "Hide stray late prints" changed it
+  const src = active.cleanOn() && active.raw?.length === bars.length ? active.raw : bars;
+  const last = src[src.length - 1]?.close ?? q.last;
   const ch = q.prevClose && last != null ? last - q.prevClose : null;
   d.innerHTML = `<div style="color:var(--strong);font-weight:600">${info.symbol}</div><div>${info.name || ''}</div>
     <div class="big">${fmtPrice(last)} <span style="font-size:13px" class="${ch == null ? '' : ch >= 0 ? 'up' : 'down'}">${ch == null ? '' : `${ch >= 0 ? '+' : ''}${fmtPrice(ch, decimalsFor(last))} (${(ch / q.prevClose * 100).toFixed(2)}%)`}</span></div>
@@ -1894,6 +1896,12 @@ async function openSettings() {
   $('#tzSelect').value = S.tz; $('#optRth').checked = S.rth; $('#optGrid').checked = S.grid; $('#optBg').value = chartBgColor(); $('#optThemeBg').checked = S.themeBg; $('#optTheme').value = S.theme; fillMargins(); $('#optShade').checked = S.shadeEth; $('#optClean').checked = S.cleanPrints; $('#optWatermark').checked = S.watermark;
 }
 $('#settingsBtn').addEventListener('click', openSettings);
+// Refresh: load every chart in this window again from the data source (zoom, drawings and indicators stay).
+$('#refreshBtn').addEventListener('click', () => {
+  const b = $('#refreshBtn'); b.classList.add('spin'); setTimeout(() => b.classList.remove('spin'), 800);
+  if (feed?.refresh) feed.refresh(); else for (const p of panes) p.subscribe();
+  toast('Refreshing chart data…', 1500);
+});
 $('#tzSelect').innerHTML = TZ_CHOICES.map(([v, n]) => `<option value="${v}">${n}</option>`).join('');
 $('#tzSelect').addEventListener('change', (e) => setTz(e.target.value));
 $('#optRth').addEventListener('change', (e) => setRth(e.target.checked));

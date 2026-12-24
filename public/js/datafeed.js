@@ -4,6 +4,7 @@
 //   feed.subscribeChart(info, tf, opts, onBars) -> unsubscribe()   onBars(bars, 'reset'|'update'|'nodata')
 //   (any number of charts can subscribe at once)
 //   feed.setQuoteSymbols(infos); feed.onQuote = (q) => {}
+//   feed.refresh?.()                      -> reload every chart's bars (charts get a 'reset') and the quotes
 //   feed.onStatus = (state, text, label?) => {}   // text = full detail (tooltip), label = short status-bar text
 // Bars: { time: unixSeconds, open, high, low, close, volume }
 
@@ -154,6 +155,13 @@ export class TastyFeed {
     const add = [];
     for (const st of this.subs.values()) { this.prepare(st); add.push({ type: 'Candle', symbol: st.sym, fromTime: st.fromTime }); }
     this.send({ type: 'FEED_SUBSCRIPTION', channel: CH_CANDLE, reset: true, add });
+  }
+  // Refresh button: ask DXLink for every chart's candles again (a fresh snapshot replaces what the charts
+  // have) and re-subscribe the quotes. Reconnects first if the stream is down.
+  refresh() {
+    if (!this.ws || this.ws.readyState > 1) { this.retry = 0; this.reconnect(); return; }
+    this.resubscribeAll();
+    this.subscribeQuotesNow();
   }
   subFor(eventSymbol) {
     const exact = this.subs.get(eventSymbol); if (exact) return exact;
@@ -335,14 +343,21 @@ export class FreeFeed {
     };
   }
   emit(st, arr, kind) { for (const fn of [...st.listeners]) { try { fn(arr.map((b) => ({ ...b })), kind); } catch (e) { console.error(e); } } }
+  // Refresh button: load every chart's bars again from scratch, and the quotes.
+  refresh() {
+    for (const st of this.subs.values()) { clearTimeout(st.timer); st.gen = (st.gen || 0) + 1; this.load(st); }
+    this.pollQuotes();
+  }
   async load(st) {
+    const gen = st.gen;
     try {
-      st.bars = await this.bars(st.info, st.tf, st.rth, 0, st.clean);
-      if (st.dead) return;
+      const bars = await this.bars(st.info, st.tf, st.rth, 0, st.clean);
+      if (st.dead || gen !== st.gen) return;
+      st.bars = bars;
       st.loaded = true; this.ok();
       this.emit(st, st.bars, st.bars.length ? 'reset' : 'nodata');
     } catch (e) {
-      if (st.dead) return;
+      if (st.dead || gen !== st.gen) return;
       console.warn('free data', st.key, e); this.fail(e);
       st.timer = setTimeout(() => this.load(st), 20000);
       return;
@@ -354,11 +369,12 @@ export class FreeFeed {
   // minutes missing) and get filled in a few minutes later. So each poll asks for the last 30 minutes
   // again, adds bars that were missing, and redraws the chart when an earlier bar was corrected.
   async poll(st) {
+    const gen = st.gen;
     try {
       const last = st.bars[st.bars.length - 1];
       const since = last ? last.time - (st.tf.sec < 86400 ? Math.max(1800, 3 * st.tf.sec) : 0) : 0;
       const fresh = await this.bars(st.info, st.tf, st.rth, since, st.clean);
-      if (st.dead) return;
+      if (st.dead || gen !== st.gen) return;
       this.ok();
       if (!fresh.length) { this.schedule(st); return; }
       const lastTime = last ? last.time : 0;
@@ -376,7 +392,7 @@ export class FreeFeed {
       st.bars = keep.concat(fresh);
       if (reset) this.emit(st, st.bars, 'reset');
       else if (changed.length) this.emit(st, changed, 'update');
-    } catch (e) { if (!st.dead) { console.warn('free data poll', st.key, e); this.fail(e); } }
+    } catch (e) { if (st.dead || gen !== st.gen) return; console.warn('free data poll', st.key, e); this.fail(e); }
     this.schedule(st);
   }
   setQuoteSymbols(infos) { this.quoteInfos = infos; this.pollQuotes(); }

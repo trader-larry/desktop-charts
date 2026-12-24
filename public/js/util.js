@@ -42,6 +42,7 @@ export const ICONS = {
   redo: P('<path d="M15 7l5 5-5 5"/><path d="M20 12H9a5 5 0 000 10h2"/>'),
   fit: P('<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>'),
   bell: P('<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20a2 2 0 0 0 4 0"/>'),
+  refresh: P('<path d="M20 11a8 8 0 10-2.3 5.7"/><path d="M20 4v7h-7"/>'),
   camera: P('<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>'),
   gear: P('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.6 1.6 0 00-2.7 1.1V21a2 2 0 01-4 0v-.1A1.6 1.6 0 009 19.4a1.6 1.6 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1A1.6 1.6 0 003 14.2H3a2 2 0 010-4h.1A1.6 1.6 0 004.6 9a1.6 1.6 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1A1.6 1.6 0 009 4.6h0A1.6 1.6 0 0010 3.1V3a2 2 0 014 0v.1a1.6 1.6 0 001 1.5 1.6 1.6 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.6 1.6 0 00-.3 1.8v0a1.6 1.6 0 001.5 1h.2a2 2 0 010 4h-.1a1.6 1.6 0 00-1.5 1z"/>'),
   list: P('<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>'),
@@ -170,6 +171,10 @@ export function ink(c) {
 // of it. Counting bodies on both sides means a handful of stray bars next to each other can't vouch for
 // one another, while a real move or gap is kept (the bars after it trade there).
 // Stray opens/closes are flattened to the previous close; stray highs/lows are cut back to the body.
+// The newest bars (fewer than 5 bars after them yet) keep their open/close: a real gap, such as the
+// regular-session open jumping away from pre-market, has no bars trading at its new level yet, so it
+// would otherwise be flattened and the live price would stick at the old level. Their wicks may also
+// reach as far from their own body as from the neighbours'. Once 5 bars follow, the full check applies.
 // Returns copies of bars[from..] (same length as bars; earlier entries are the input's own objects).
 export function cleanPrints(bars, from = 0) {
   const n = bars.length, W = 10, out = bars.slice();
@@ -183,10 +188,16 @@ export function cleanPrints(bars, from = 0) {
     const ok = (v) => { let c = 0; for (const x of nb) if (v >= Math.min(x.open, x.close) - tol && v <= Math.max(x.open, x.close) + tol && ++c >= need) return true; return false; };
     let { open, high, low, close } = b;
     const prev = i > 0 ? out[i - 1].close : null;
-    if (!ok(open)) open = prev ?? close;
-    if (!ok(close)) close = ok(open) ? open : prev ?? open;
-    if (!ok(high)) high = Math.max(open, close);
-    if (!ok(low)) low = Math.min(open, close);
+    if (n - 1 - i < 5) { // newest bars: keep open/close, trim only wicks far from both
+      const near = (v) => ok(v) || (v >= Math.min(open, close) - tol && v <= Math.max(open, close) + tol);
+      if (!near(high)) high = Math.max(open, close);
+      if (!near(low)) low = Math.min(open, close);
+    } else {
+      if (!ok(open)) open = prev ?? close;
+      if (!ok(close)) close = ok(open) ? open : prev ?? open;
+      if (!ok(high)) high = Math.max(open, close);
+      if (!ok(low)) low = Math.min(open, close);
+    }
     high = Math.max(high, open, close); low = Math.min(low, open, close);
     out[i] = { ...b, open, high, low, close };
   }

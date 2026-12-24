@@ -359,3 +359,5 @@ input[type=color] { padding: 0; width: 36px; height: 26px; }
 .sc-set-h { grid-column: 1 / -1; margin-top: 4px; padding-top: 8px; border-top: 1px solid var(--border); color: var(--text); font-weight: 600; }
 .sc-set-note { grid-column: span 2; align-self: end; }
 #scanBtn.auto::after { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); margin-left: -2px; align-self: flex-start; }
+#refreshBtn.spin .ic { animation: refresh-spin 0.8s linear; }
+@keyframes refresh-spin { to { transform: rotate(360deg); } }
